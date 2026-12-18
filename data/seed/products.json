@@ -1,0 +1,18 @@
+[
+  {
+    "sku": "A-001",
+    "name": "Товар А",
+    "listings": [
+      { "marketplace": "ozon", "externalSku": "1001001" },
+      { "marketplace": "wb", "externalSku": "2002001" }
+    ]
+  },
+  {
+    "sku": "B-001",
+    "name": "Товар Б",
+    "listings": [
+      { "marketplace": "ozon", "externalSku": "1001002" },
+      { "marketplace": "wb", "externalSku": "2002002" }
+    ]
+  }
+]

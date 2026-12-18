@@ -1,0 +1,6 @@
+{
+  "comment": "Имитация истории затрат WB Advert API (/adv/v1/upd). nm_id и srid — упрощение прототипа для привязки к продаже.",
+  "rows": [
+    { "advertId": 880001, "updNum": 1, "updTime": "2026-12-06T12:00:00+03:00", "campName": "Товар А — поиск", "paymentType": "Баланс", "updSum": 100, "nm_id": 2002001, "srid": "wb-srid-a1b2c3" }
+  ]
+}

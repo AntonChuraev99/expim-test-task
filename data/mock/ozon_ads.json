@@ -1,0 +1,7 @@
+{
+  "comment": "Имитация отчёта Ozon Performance API по расходу рекламы. Ссылка на отправление (posting_number) — упрощение прототипа.",
+  "rows": [
+    { "campaign_id": "7700001", "date": "2026-12-05", "sku": "1001001", "posting_number": "0123456789-0001-1", "moneySpent": "150,00" },
+    { "campaign_id": "7700002", "date": "2026-12-07", "sku": "1001002", "posting_number": "0123456789-0002-1", "moneySpent": "80,00" }
+  ]
+}

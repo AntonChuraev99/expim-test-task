@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Сводка — управленческая аналитика Ozon и WB</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="progress" id="progress" hidden></div>
+
+  <header class="top" id="top">
+    <div class="top-in">
+      <div class="top-row1">
+        <h1>Сводка</h1>
+        <div class="top-actions">
+          <button type="button" class="btn" id="syncBtn"><span class="ico-slot" data-icon="sync"></span><span class="sync-label">Синхронизировать с МП</span></button>
+          <button type="button" class="btn btn-primary" id="addBtn" aria-haspopup="menu" aria-expanded="false"><span class="ico-slot" data-icon="plus"></span>Добавить<span class="ico-slot" data-icon="chevronDown"></span></button>
+          <button type="button" class="btn btn-icon" id="moreBtn" aria-label="Ещё действия" aria-haspopup="menu" aria-expanded="false"><span class="ico-slot" data-icon="more"></span></button>
+        </div>
+      </div>
+      <div class="top-row2">
+        <div class="seg seg-period" id="periodSeg" role="group" aria-label="Период"></div>
+        <button type="button" class="btn period-mobile" id="periodMobileBtn" aria-haspopup="dialog"><span id="periodMobileLabel">Этот месяц</span><span class="ico-slot" data-icon="chevronDown"></span></button>
+        <div class="seg" id="mpSeg" role="group" aria-label="Площадка">
+          <button type="button" data-mp="" aria-pressed="true">Все</button>
+          <button type="button" data-mp="ozon" aria-pressed="false">Ozon</button>
+          <button type="button" data-mp="wb" aria-pressed="false">WB</button>
+        </div>
+        <label class="select-wrap product-filter">
+          <span class="sr-only">Товар</span>
+          <select id="productSelect" class="select"><option value="">Все товары</option></select>
+        </label>
+        <p class="range" id="dataRange"></p>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="grid">
+    <div id="loadError" class="span-12 load-error" hidden></div>
+
+    <section id="secWarn" class="sec-warn" aria-labelledby="hWarn" hidden></section>
+
+    <section id="secA" class="panel sec-a" aria-labelledby="hA">
+      <div class="sec-head"><h2 id="hA">Прибыль за период</h2></div>
+      <div class="hero-row"><span class="sk sk-hero"></span><span class="sk sk-pill"></span></div>
+      <span class="sk sk-line"></span>
+      <span class="sk sk-bar"></span>
+      <div class="legend"><span class="sk sk-num"></span><span class="sk sk-num"></span><span class="sk sk-num"></span></div>
+    </section>
+
+    <section id="secB" class="panel sec-b" aria-labelledby="hB">
+      <div class="sec-head"><h2 id="hB">Деньги в остатках</h2></div>
+      <span class="sk sk-big"></span>
+      <span class="sk sk-line"></span><span class="sk sk-line"></span><span class="sk sk-line"></span>
+    </section>
+
+    <section id="secC" class="panel sec-c" aria-labelledby="hC">
+      <div class="sec-head"><h2 id="hC">Прибыль по товарам</h2></div>
+      <span class="sk sk-row"></span><span class="sk sk-row"></span><span class="sk sk-row"></span>
+    </section>
+
+    <section id="secD" class="panel sec-d" aria-labelledby="hD">
+      <div class="sec-head"><h2 id="hD">Расходы площадок</h2></div>
+      <span class="sk sk-row"></span><span class="sk sk-row"></span>
+    </section>
+
+    <section id="secE" class="panel sec-e" aria-labelledby="hE">
+      <div class="sec-head"><h2 id="hE">По площадкам</h2></div>
+      <span class="sk sk-row"></span><span class="sk sk-row"></span>
+    </section>
+
+    <section id="secF" class="panel sec-f" aria-labelledby="hF">
+      <h2 id="hF" class="sr-only">Операции</h2>
+      <span class="sk sk-row"></span><span class="sk sk-row"></span><span class="sk sk-row"></span>
+    </section>
+  </main>
+
+  <button type="button" class="fab" id="fab" aria-haspopup="menu" aria-expanded="false"><span class="ico-slot" data-icon="plus"></span>Добавить</button>
+
+  <div class="scrim" id="scrim" hidden></div>
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" hidden>
+    <div class="drawer-head">
+      <button type="button" class="btn-icon" id="drawerBack" hidden></button>
+      <h2 id="drawerTitle"></h2>
+      <button type="button" class="btn-icon" id="drawerClose" aria-label="Закрыть"></button>
+    </div>
+    <div class="drawer-stack" id="drawerStack"></div>
+  </aside>
+
+  <dialog id="confirmDialog" class="confirm"></dialog>
+  <dialog id="periodSheet" class="sheet" aria-labelledby="sheetTitle"></dialog>
+
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

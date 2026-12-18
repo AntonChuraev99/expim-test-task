@@ -1,0 +1,60 @@
+{
+  "result": {
+    "operations": [
+      {
+        "operation_id": 30000000001,
+        "operation_type": "OperationAgentDeliveredToCustomer",
+        "operation_type_name": "Доставка покупателю",
+        "operation_date": "2026-12-05 14:20:00",
+        "type": "orders",
+        "accruals_for_sale": 3000,
+        "sale_commission": -300,
+        "delivery_charge": 0,
+        "return_delivery_charge": 0,
+        "amount": 2600,
+        "posting": {
+          "delivery_schema": "FBO",
+          "order_date": "2026-12-03 10:12:00",
+          "posting_number": "0123456789-0001-1",
+          "warehouse_id": 22000000001
+        },
+        "items": [
+          { "name": "Товар А", "sku": 1001001 },
+          { "name": "Товар А", "sku": 1001001 }
+        ],
+        "services": [
+          { "name": "MarketplaceServiceItemDirectFlowLogistic", "price": -70 },
+          { "name": "MarketplaceServiceItemDelivToCustomer", "price": -30 }
+        ]
+      },
+      {
+        "operation_id": 30000000002,
+        "operation_type": "OperationAgentDeliveredToCustomer",
+        "operation_type_name": "Доставка покупателю",
+        "operation_date": "2026-12-07 09:05:00",
+        "type": "orders",
+        "accruals_for_sale": 2400,
+        "sale_commission": -240,
+        "delivery_charge": 0,
+        "return_delivery_charge": 0,
+        "amount": 2040,
+        "posting": {
+          "delivery_schema": "FBO",
+          "order_date": "2026-12-05 18:40:00",
+          "posting_number": "0123456789-0002-1",
+          "warehouse_id": 22000000001
+        },
+        "items": [
+          { "name": "Товар Б", "sku": 1001002 },
+          { "name": "Товар Б", "sku": 1001002 }
+        ],
+        "services": [
+          { "name": "MarketplaceServiceItemDirectFlowLogistic", "price": -80 },
+          { "name": "MarketplaceServiceItemDelivToCustomer", "price": -40 }
+        ]
+      }
+    ],
+    "page_count": 1,
+    "row_count": 2
+  }
+}

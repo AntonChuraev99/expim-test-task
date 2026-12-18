@@ -1,0 +1,5 @@
+[
+  { "externalId": "seed-r1", "date": "2026-12-01", "sku": "A-001", "qty": 1, "unitCost": 80000 },
+  { "externalId": "seed-r2", "date": "2026-12-03", "sku": "A-001", "qty": 3, "unitCost": 100000 },
+  { "externalId": "seed-r3", "date": "2026-12-04", "sku": "B-001", "qty": 5, "unitCost": 60000 }
+]
