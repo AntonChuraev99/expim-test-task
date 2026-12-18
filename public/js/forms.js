@@ -1,11 +1,11 @@
-// Формы «Поступление» и «Продажа» в правой панели. Рубли → копейки на клиенте, ошибки поля — при blur и submit,
+// Формы «Поступление», «Продажа» и «Возврат» в правой панели. Рубли → копейки на клиенте, ошибки поля — при blur и submit,
 // 400 и 422 — плашкой над полями; данные формы при ошибке не сбрасываются.
-import { h, mount, nextId } from './dom.js';
+import { h, mount, mpBadge, nextId } from './dom.js';
 import { api, ApiError } from './api.js';
 import * as drawer from './drawer.js';
 import { actions, state, marketplaces } from './store.js';
 import { todayIso } from './period.js';
-import { dateShort, mpLabel, num, parseIntInput, parseRubInput, rub, units } from '../format.js';
+import { dateFull, dateShort, defaultRefund, mpLabel, num, parseIntInput, parseRubInput, rub, units } from '../format.js';
 
 const MSG = {
   date: 'Укажите дату',
@@ -71,7 +71,7 @@ function mpRadio(initial, onChange) {
     'aria-checked': String(value === m.code),
     tabindex: value === m.code || (!value && m === marketplaces()[0]) ? '0' : '-1',
     onClick: () => set(m.code, true),
-  }, mpLabel(m.code)));
+  }, mpBadge(m.code), mpLabel(m.code)));
   group.append(...btns);
   function set(v, focus) {
     value = v;
@@ -310,6 +310,153 @@ export function saleForm(prefill = {}) {
   return scr;
 }
 
+// ─── Возврат ───────────────────────────────────────────────────────────────
+
+/** Радиогруппа выбора из вариантов [{ value, label }] — по образцу mpRadio. */
+function choiceRadio(options, initial, onChange) {
+  let value = initial ?? null;
+  const group = h('div', { role: 'radiogroup', class: 'seg seg-form seg-choice' });
+  const btns = options.map((o, n) => h('button', {
+    type: 'button',
+    role: 'radio',
+    'data-value': String(o.value),
+    'aria-checked': String(value === o.value),
+    tabindex: value === o.value || (value == null && n === 0) ? '0' : '-1',
+    onClick: () => set(o.value, true),
+  }, o.label));
+  group.append(...btns);
+  function set(v, focus) {
+    value = v;
+    for (const b of btns) {
+      const on = b.dataset.value === String(v);
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+      if (on && focus) b.focus();
+    }
+    onChange(v);
+  }
+  group.addEventListener('keydown', (e) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const i = options.findIndex((o) => o.value === value);
+    const step = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
+    set(options[(i + step + options.length) % options.length].value, true);
+  });
+  return { group, get: () => value };
+}
+
+/** Ручной возврат по ручной продаже. prefill.sale — строка /api/sales. */
+export function returnForm(prefill = {}) {
+  const sale = prefill.sale;
+  const left = sale.qty - (sale.returnedQty ?? 0);
+  const refundLeft = sale.revenue - (sale.refunds ?? 0);
+  const today = todayIso();
+
+  const fDate = field({
+    label: 'Дата возврата',
+    control: h('input', { class: 'input', type: 'date', required: true, min: sale.date, value: today < sale.date ? sale.date : today }),
+  });
+  const fQty = field({
+    label: 'Количество, шт',
+    control: textInput({ inputmode: 'numeric', value: '1' }),
+    hint: `Можно вернуть до ${units(left)}`,
+  });
+  const fRefund = field({
+    label: 'Сумма возврата, ₽',
+    control: textInput({ inputmode: 'decimal' }),
+    hint: 'Пропорционально цене продажи — можно изменить',
+  });
+  const cond = choiceRadio([
+    { value: true, label: 'Годный, вернуть на склад' },
+    { value: false, label: 'Брак, списать' },
+  ], true, () => updateSummary());
+  const fState = field({ label: 'Состояние товара', control: cond.group });
+  const summary = h('p', { class: 'form-summary', 'aria-live': 'polite' });
+
+  // Сумма по умолчанию следует за количеством, пока её не поправили руками.
+  let refundTouched = false;
+  const qtyValue = () => parseIntInput(fQty.control.value);
+  function syncRefund() {
+    if (refundTouched) return;
+    const r = defaultRefund(sale, qtyValue());
+    fRefund.control.value = r == null ? '' : rubInputValue(r);
+  }
+  fRefund.control.addEventListener('input', () => { refundTouched = fRefund.control.value.trim() !== ''; updateSummary(); });
+  fQty.control.addEventListener('input', () => { syncRefund(); updateSummary(); });
+
+  const checks = [
+    [fDate, () => {
+      const v = fDate.control.value;
+      if (!v) return MSG.date;
+      return v < sale.date ? `Не раньше даты продажи ${dateShort(sale.date)}` : '';
+    }],
+    [fQty, () => { const v = qtyValue(); return Number.isInteger(v) && v >= 1 && v <= left ? '' : `Целое число от 1 до ${num(left)}`; }],
+    [fRefund, () => {
+      const v = parseRubInput(fRefund.control.value);
+      if (v === null) return '';
+      if (!Number.isFinite(v) || v < 0) return MSG.money;
+      return v > refundLeft ? `Не больше ${rub(refundLeft, { exact: true })} — столько выручки ещё не возвращено` : '';
+    }],
+  ];
+  bindBlur(checks);
+
+  function refundValue() {
+    const v = parseRubInput(fRefund.control.value);
+    return v === null ? defaultRefund(sale, qtyValue()) : v;
+  }
+  function updateSummary() {
+    const r = refundValue();
+    const money = Number.isFinite(r) ? `Выручка уменьшится на ${rub(r, { exact: true })}` : 'Сумма посчитается после ввода количества';
+    const stock = cond.get()
+      ? 'товар вернётся на склад по себестоимости своей партии'
+      : 'товар спишется, себестоимость останется в расходах продажи';
+    summary.textContent = `${money}; ${stock}.`;
+  }
+  syncRefund();
+  updateSummary();
+
+  const { scr } = formShell({
+    title: `Возврат по продаже №${sale.id}`,
+    submitLabel: 'Оформить возврат',
+    fields: [
+      h('p', { class: 'ctx' }, `${dateFull(sale.date)} · ${mpLabel(sale.marketplace)} · ${sale.productName}, ${units(sale.qty)} × ${rub(sale.unitPrice, { exact: true })}`
+        + (sale.returnedQty ? ` · уже возвращено ${units(sale.returnedQty)}` : '')),
+      h('div', { class: 'fgrid' }, fDate.wrap, fQty.wrap, h('div', { class: 'span-2' }, fRefund.wrap), h('div', { class: 'span-2' }, fState.wrap)),
+    ],
+    summary,
+    onSubmit: async ({ showBanner }) => {
+      showBanner(null);
+      if (!validateAll(checks)) return;
+      const body = {
+        saleId: sale.id,
+        date: fDate.control.value,
+        qty: qtyValue(),
+        restock: cond.get(),
+      };
+      const refund = parseRubInput(fRefund.control.value);
+      if (refund !== null) body.refund = refund;
+      try {
+        const res = await api('/api/returns', { method: 'POST', body });
+        await actions.afterMutation({ kind: 'return', id: res.id, date: body.date });
+      } catch (e) {
+        const shortages = e instanceof ApiError && e.status === 422 ? e.body?.shortages ?? [] : [];
+        showBanner(shortages.length
+          ? shortages.map((s) => h('p', null, s.message))
+          : h('p', null, apiErrorText(e)), { alert: true });
+      }
+    },
+  });
+  fQty.control.dataset.autofocus = '';
+  return scr;
+}
+
+/** Копейки → значение поля ввода в рублях: «1500», «1234,5». */
+function rubInputValue(kopecks) {
+  const r = Math.floor(kopecks / 100);
+  const k = kopecks % 100;
+  return k === 0 ? String(r) : `${r},${String(k).padStart(2, '0')}`;
+}
+
 /** Текст плашки 422 из shortages[]: своя недостача или «заберёт товар у другой продажи». */
 function shortageContent(shortages, body, fQty) {
   const own = shortages.find((s) => s.productId === body.productId && s.saleDate === body.date);
@@ -360,5 +507,6 @@ function validateAll(checks) {
 }
 
 export function buildForm(kind, prefill) {
+  if (kind === 'return') return returnForm(prefill);
   return kind === 'sale' ? saleForm(prefill) : receiptForm(prefill);
 }

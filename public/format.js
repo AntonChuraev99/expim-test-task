@@ -128,6 +128,21 @@ export function parseRubInput(raw) {
   return Math.round(Number(s) * 100);
 }
 
+/**
+ * Сумма возврата по умолчанию, в копейках — как считает сервер (POST /api/returns без refund):
+ * доля выручки продажи round(revenue × qty / saleQty), но не больше невозвращённой выручки revenue − refunds
+ * (прошлый возврат мог быть с ручной суммой); возврат, который закрывает продажу целиком, — точный остаток
+ * revenue − refunds, чтобы при полном возврате Σ возвратов совпала с выручкой.
+ * sale: { revenue, qty, returnedQty, refunds }. Некорректное qty → null.
+ */
+export function defaultRefund(sale, qty) {
+  const left = sale.qty - (sale.returnedQty ?? 0);
+  if (!Number.isInteger(qty) || qty < 1 || qty > left || !(sale.qty > 0)) return null;
+  const refundLeft = sale.revenue - (sale.refunds ?? 0);
+  if (qty === left) return refundLeft;
+  return Math.min(refundLeft, Math.round((sale.revenue * qty) / sale.qty));
+}
+
 /** Целое количество из поля ввода. Пустое → null, мусор → NaN. */
 export function parseIntInput(raw) {
   const s = String(raw ?? '').replace(/[\s  ]/g, '');

@@ -2,9 +2,10 @@
 //
 // Адаптер скрывает различия API площадок:
 //   fetch(period)  → сырые события в нативном формате площадки (как пришли из API);
-//   normalize(evs) → для каждого события — единые операции ядра (продажи и расходы).
-// normalize получает весь набор событий, потому что связи между ними (реклама → отправление,
+//   normalize(evs) → для каждого события — единые операции ядра (продажи, возвраты, расходы).
+// normalize получает весь набор событий, потому что связи между ними (реклама и возврат → отправление,
 // логистика → строка продажи) разрешаются внутри данных площадки.
+import { readFile } from 'node:fs/promises';
 import type { ExpenseCategory, Marketplace } from '../validation.ts';
 
 export type Period = { from: string; to: string };
@@ -21,7 +22,8 @@ export type NormalizedSale = {
   date: string;          // YYYY-MM-DD
   externalSku: string;   // SKU площадки → marketplace_listings
   qty: number;
-  unitPrice: number;     // копейки
+  revenue: number;       // копейки, точная сумма начисления за строку — источник истины
+  unitPrice: number;     // копейки, для отображения: round(revenue / qty)
 };
 
 export type NormalizedExpense = {
@@ -30,11 +32,32 @@ export type NormalizedExpense = {
   date: string;
   externalSku: string | null;
   category: ExpenseCategory;
-  amount: number;        // копейки, расход — положительное число
+  amount: number;        // копейки, расход — положительное число, возврат расхода — отрицательное
   saleExternalId: string | null; // externalId продажи того же источника, если расход к ней привязан
+  returnExternalId?: string | null; // externalId возврата, если это расход возврата (обратная логистика)
 };
 
-export type NormalizedOperation = NormalizedSale | NormalizedExpense;
+export type NormalizedReturn = {
+  type: 'return';
+  externalId: string;
+  date: string;
+  externalSku: string;
+  saleExternalId: string | null; // продажа того же источника; null — продажа не найдена (событие unmatched)
+  qty: number;
+  refund: number;        // копейки, сторно выручки, >= 0
+  restock: boolean;      // true — годный, вернулся на склад; false — брак/утиль
+};
+
+export type NormalizedOperation = NormalizedSale | NormalizedExpense | NormalizedReturn;
+
+/**
+ * Состояние возвращённого товара. В реальных API берётся из отдельных методов
+ * (Ozon /v1/returns/list, WB — статус возврата); в моках — упрощённое поле return_condition.
+ * Нет поля — считаем годным: так же ведёт себя ручной POST /api/returns по умолчанию.
+ */
+export function isRestock(condition: unknown): boolean {
+  return condition !== 'defect';
+}
 
 export type NormalizedEvent = {
   event: RawEvent;
@@ -46,6 +69,19 @@ export interface MarketplaceAdapter {
   source: string;        // значение sales.source / expenses.source, например 'ozon_api'
   fetch(period: Period): Promise<RawEvent[]>;
   normalize(events: RawEvent[]): NormalizedEvent[];
+}
+
+/**
+ * Читает mock-файл «ответа API». Обязательный файл (основной каталог) без файла — ошибка;
+ * необязательный (каталог сценария) — null.
+ */
+export async function readMockJson(path: string, required: boolean): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path, 'utf8'));
+  } catch (err) {
+    if (!required && (err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
 }
 
 /** Рубли из API (число или строка "150,00") → целые копейки. */

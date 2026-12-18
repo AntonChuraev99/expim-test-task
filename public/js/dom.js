@@ -59,12 +59,24 @@ export const ICONS = {
   warn: svg('<path d="M8 2.2 14.5 13.5h-13L8 2.2Z"/><path d="M8 6.5v3.2"/><circle cx="8" cy="11.6" r=".5" fill="currentColor"/>'),
   calendar: svg('<rect x="2.5" y="3.5" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3"/>'),
   info: svg('<circle cx="8" cy="8" r="6"/><path d="M8 7.2v4"/><circle cx="8" cy="5" r=".5" fill="currentColor"/>'),
+  check: svg('<path d="m3.5 8.5 3 3 6-7"/>'),
   search: svg('<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/>'),
+  // Знаки членов формулы: выручка — деньги приходят, себестоимость — коробка товара, расходы — чек площадки.
+  income: svg('<path d="M8 2.5v6.5M5.2 6.3 8 9l2.8-2.7"/><path d="M2.5 9.5v2.5a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5V9.5"/>'),
+  box: svg('<path d="M2.5 5 8 2.5 13.5 5v6L8 13.5 2.5 11Z"/><path d="M2.5 5 8 7.5 13.5 5M8 7.5v6"/>'),
+  receipt: svg('<path d="M4 2.5h8v11l-2-1.2-2 1.2-2-1.2-2 1.2Z"/><path d="M6 6h4M6 8.6h4"/>'),
 };
 
-/** Маркер площадки: Ozon — круг, WB — ромб. Различие держится на форме и подписи, без цвета. */
+const MP_MARK = { ozon: 'OZ', wb: 'WB' };
+
+/** Знак площадки: цветная плашка с буквами (Ozon — синяя «OZ», WB — пурпурная «WB»). Подпись рядом несёт смысл для скринридера. */
+export function mpBadge(code) {
+  return h('span', { class: `mpb mpb-${code}`, 'aria-hidden': 'true' }, MP_MARK[code] ?? String(code).slice(0, 2).toUpperCase());
+}
+
+/** Знак площадки + подпись. */
 export function mpTag(code, label) {
-  return h('span', { class: `mp mp-${code}` }, h('span', { class: 'mp-dot', 'aria-hidden': 'true' }), label);
+  return h('span', { class: `mp mp-${code}` }, mpBadge(code), label);
 }
 
 let uid = 0;

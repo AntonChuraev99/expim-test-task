@@ -148,9 +148,35 @@ test('продажа задним числом, отнимающая товар 
 
 test('удаление поступления, после которого возникает недостача → 422', async () => {
   const db = await seededDb();
-  const receiptA2 = listReceipts(db, NO_FILTERS).find((r) => r.date === '2026-12-03')!;
-  assert.throws(() => deleteReceipt(db, String(receiptA2.id)), (err: unknown) => err instanceof HttpError && err.status === 422);
-  assert.equal(count(db, 'receipts'), 3);
+  // Удалять можно только ручные операции, поэтому партия и продажа из неё — ручные.
+  // Б: остаток 3 шт из seed + 10 шт 08.12; продажа 5 шт 09.12 берёт 3 + 2 из ручной партии.
+  const { id: receiptId } = createReceipt(db, { date: '2026-12-08', productId: 2, qty: 10, unitCost: 50000 });
+  createSale(db, { date: '2026-12-09', marketplace: 'wb', productId: 2, qty: 5, unitPrice: 120000 });
+
+  assert.throws(() => deleteReceipt(db, String(receiptId)), (err: unknown) => err instanceof HttpError && err.status === 422);
+  assert.equal(count(db, 'receipts'), 4);
+});
+
+test('удаление операции не из ручного ввода → 409, данные не меняются', async () => {
+  const db = await seededDb();
+  const before = { sales: count(db, 'sales'), expenses: count(db, 'expenses'), receipts: count(db, 'receipts') };
+  const ozonSale = listSales(db, filters({ marketplace: 'ozon' }))[0];
+  const seedReceipt = listReceipts(db, NO_FILTERS)[0];
+  assert.equal(ozonSale.source, 'ozon_api');
+  assert.equal(seedReceipt.source, 'seed');
+
+  const is409 = (source: RegExp) => (err: unknown) =>
+    err instanceof HttpError && err.status === 409 && source.test(err.message) && /удалить её можно только в источнике/.test(err.message);
+  assert.throws(() => deleteSale(db, String(ozonSale.id)), is409(/API Ozon/));
+  assert.throws(() => deleteReceipt(db, String(seedReceipt.id)), is409(/seed/));
+
+  assert.deepEqual({ sales: count(db, 'sales'), expenses: count(db, 'expenses'), receipts: count(db, 'receipts') }, before);
+});
+
+test('ручная продажа: revenue = qty × unitPrice', async () => {
+  const db = await seededDb();
+  const { id } = createSale(db, { date: '2026-12-08', marketplace: 'wb', productId: 2, qty: 3, unitPrice: 33333 });
+  assert.equal(listSales(db, NO_FILTERS).find((s) => s.id === id)!.revenue, 99999);
 });
 
 test('успешные POST/DELETE пересчитывают FIFO в той же операции', async () => {

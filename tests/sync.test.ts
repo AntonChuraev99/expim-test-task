@@ -5,8 +5,8 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDefaultAdapters, DEFAULT_MOCK_DIR, syncMarketplaces } from '../src/integrations/sync.ts';
-import { getDashboard } from '../src/services/reports.ts';
-import { NO_FILTERS, count, seededDb } from './helpers.ts';
+import { getDashboard, listSales } from '../src/services/reports.ts';
+import { NO_FILTERS, count, filters, seededDb } from './helpers.ts';
 
 const TODAY = '2026-12-18';
 
@@ -86,6 +86,34 @@ test('из изменённой операции исчезла услуга —
   assert.equal(count(db, 'expenses'), 10);
 }));
 
+test('Ozon: начисление 1000 ₽ за 3 шт → выручка ровно 100000 коп., без потерь округления', withMockCopy(async (dir) => {
+  const db = await seededDb();
+  editJson(join(dir, 'ozon_transactions.json'), (data) => {
+    const base = data.result.operations.find((o: any) => o.operation_id === 30000000002);
+    data.result.operations.push({
+      ...base,
+      operation_id: 30000000003,
+      operation_date: '2026-12-08 10:00:00',
+      accruals_for_sale: 1000,
+      sale_commission: 0,
+      services: [],
+      posting: { ...base.posting, posting_number: '0123456789-0003-1' },
+      items: [base.items[0], base.items[0], base.items[0]],
+    });
+  });
+
+  const { batches } = await syncMarketplaces(db, createDefaultAdapters(dir));
+  assert.equal(batches.find((b) => b.marketplace === 'ozon')!.inserted, 1);
+
+  const sale = listSales(db, NO_FILTERS).find((s) => s.externalId === '30000000003')!;
+  assert.equal(sale.qty, 3);
+  assert.equal(sale.revenue, 100000);
+  assert.equal(sale.unitPrice, 33333); // цена за штуку — только для отображения
+  const d = getDashboard(db, filters({ from: '2026-12-08', to: '2026-12-08' }), TODAY);
+  assert.equal(d.totals.revenue, 100000);
+  assert.equal(getDashboard(db, NO_FILTERS, TODAY).totals.revenue, 790000);
+}));
+
 test('неизвестный SKU: импорт не падает, событие unmatched и предупреждение', withMockCopy(async (dir) => {
   const db = await seededDb();
   editJson(join(dir, 'wb_report.json'), (rows) => {
@@ -101,4 +129,15 @@ test('неизвестный SKU: импорт не падает, событие
 
   const warnings = getDashboard(db, NO_FILTERS, TODAY).warnings;
   assert.ok(warnings.some((w) => w.type === 'unmatched' && w.externalSku === '9999999'));
+}));
+
+test('неизвестный SKU: причина предупреждения — unknown_sku', withMockCopy(async (dir) => {
+  const db = await seededDb();
+  editJson(join(dir, 'wb_report.json'), (rows) => {
+    rows.push({ ...rows[0], rrd_id: 5000000099, srid: 'wb-srid-unknown', nm_id: 9999999 });
+  });
+  await syncMarketplaces(db, createDefaultAdapters(dir));
+
+  const unmatched = getDashboard(db, NO_FILTERS, TODAY).warnings.filter((w) => w.type === 'unmatched');
+  assert.deepEqual(unmatched.map((w) => [w.marketplace, w.externalSku, w.reason]), [['wb', '9999999', 'unknown_sku']]);
 }));

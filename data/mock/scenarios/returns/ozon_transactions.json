@@ -1,0 +1,57 @@
+{
+  "comment": "Демо-сценарий возвратов: догружается поверх data/mock через POST /api/sync?scenario=returns. return_condition — упрощение прототипа (в API Ozon состояние возврата берётся из /v1/returns/list).",
+  "result": {
+    "operations": [
+      {
+        "operation_id": 30000000101,
+        "operation_type": "ClientReturnAgentOperation",
+        "operation_type_name": "Получение возврата, отмены, невыкупа от покупателя",
+        "operation_date": "2026-12-09 12:00:00",
+        "type": "returns",
+        "accruals_for_sale": -1500,
+        "sale_commission": 0,
+        "delivery_charge": 0,
+        "return_delivery_charge": 0,
+        "amount": -1580,
+        "posting": {
+          "delivery_schema": "FBO",
+          "order_date": "2026-12-03 10:12:00",
+          "posting_number": "0123456789-0001-1",
+          "warehouse_id": 22000000001
+        },
+        "items": [
+          { "name": "Товар А", "sku": 1001001 }
+        ],
+        "services": [
+          { "name": "MarketplaceServiceItemReturnFlowLogistic", "price": -80 }
+        ],
+        "return_condition": "good"
+      },
+      {
+        "operation_id": 30000000102,
+        "operation_type": "ClientReturnAgentOperation",
+        "operation_type_name": "Получение возврата, отмены, невыкупа от покупателя",
+        "operation_date": "2026-12-10 15:30:00",
+        "type": "returns",
+        "accruals_for_sale": -1200,
+        "sale_commission": 0,
+        "delivery_charge": 0,
+        "return_delivery_charge": 0,
+        "amount": -1200,
+        "posting": {
+          "delivery_schema": "FBO",
+          "order_date": "2026-12-05 18:40:00",
+          "posting_number": "0123456789-0002-1",
+          "warehouse_id": 22000000001
+        },
+        "items": [
+          { "name": "Товар Б", "sku": 1001002 }
+        ],
+        "services": [],
+        "return_condition": "defect"
+      }
+    ],
+    "page_count": 1,
+    "row_count": 2
+  }
+}

@@ -4,15 +4,15 @@ import { api, ApiError } from './js/api.js';
 import * as drawer from './js/drawer.js';
 import { PRESETS, isIsoDate, presetLabel } from './js/period.js';
 import {
-  actions, state, filterParams, filtersToUrl, readFiltersFromUrl,
+  actions, state, filterParams, filtersToUrl, readFiltersFromUrl, productName,
 } from './js/store.js';
 import { toast, popover, menu, confirmDialog, snapshotFlash, applyFlash, flashEl, closePopover } from './js/ui.js';
-import { renderWarnings, renderA, renderB } from './js/render/summary.js';
-import { renderC, renderD, renderE } from './js/render/tables.js';
+import { renderWarnings, renderTiles, renderEmpty, isEmptyDash } from './js/render/summary.js';
+import { renderBreakdown } from './js/render/tables.js';
 import { renderF } from './js/render/operations.js';
 import { buildDetail } from './js/details.js';
 import { buildForm } from './js/forms.js';
-import { dateFull, dateShort, mpLabel, num, units } from './format.js';
+import { dateFull, dateShort, mpLabel, num, periodTitle, units } from './format.js';
 
 for (const el of document.querySelectorAll('.ico-slot')) el.replaceWith(icon(el.dataset.icon));
 
@@ -21,52 +21,53 @@ const els = {
   main: $('main'),
   progress: $('progress'),
   loadError: $('loadError'),
-  periodSeg: $('periodSeg'),
-  periodMobileBtn: $('periodMobileBtn'),
-  periodMobileLabel: $('periodMobileLabel'),
+  periodBtn: $('periodBtn'),
+  periodLabel: $('periodLabel'),
   mpSeg: $('mpSeg'),
   productSelect: $('productSelect'),
-  dataRange: $('dataRange'),
   syncBtn: $('syncBtn'),
   addBtn: $('addBtn'),
   moreBtn: $('moreBtn'),
   fab: $('fab'),
   sheet: $('periodSheet'),
   secWarn: $('secWarn'),
-  secA: $('secA'),
-  secB: $('secB'),
-  secC: $('secC'),
-  secD: $('secD'),
-  secE: $('secE'),
+  secEmpty: $('secEmpty'),
+  secTiles: $('secTiles'),
+  secBreakdown: $('secBreakdown'),
   secF: $('secF'),
 };
+const sections = () => [els.secTiles, els.secBreakdown, els.secF];
 
-const isNarrow = () => window.matchMedia('(max-width: 44.99em)').matches;
+const narrowMq = window.matchMedia('(max-width: 44.99em)');
+const isNarrow = () => narrowMq.matches;
 
 // ─── Фильтры ───────────────────────────────────────────────────────────────
 
-function customLabel(f) {
-  return f.preset === 'custom' ? `${dateShort(f.from)}–${dateShort(f.to)}` : 'Даты';
+/** Диапазон дат пресета для подписи: «Всё время» — границы данных. */
+function presetDates(key) {
+  if (key === 'all') {
+    const r = state.meta?.dataRange;
+    return r?.min ? { from: r.min, to: r.max } : { from: null, to: null };
+  }
+  return filterParams({ ...state.filters, preset: key, from: null, to: null });
+}
+
+function shortRange(from, to) {
+  return from && to ? periodTitle(from, to, { short: true }) : '';
 }
 
 function renderFilterControls() {
   const f = state.filters;
-  mount(els.periodSeg,
-    PRESETS.map((p) => h('button', {
-      type: 'button',
-      'aria-pressed': String(f.preset === p.key),
-      onClick: () => setFilters({ preset: p.key }),
-    }, p.label)),
-    h('button', {
-      type: 'button',
-      id: 'datesBtn',
-      'aria-pressed': String(f.preset === 'custom'),
-      'aria-haspopup': 'dialog',
-      'aria-expanded': 'false',
-      onClick: (e) => openDatesPopover(e.currentTarget),
-    }, icon('calendar'), customLabel(f)));
-
-  els.periodMobileLabel.textContent = f.preset === 'custom' ? customLabel(f) : presetLabel(f.preset);
+  const dates = f.preset === 'custom' ? { from: f.from, to: f.to } : presetDates(f.preset);
+  const range = shortRange(dates.from, dates.to);
+  // На телефоне select товара скрыт — выбранный товар виден в подписи кнопки периода.
+  const prod = isNarrow() && f.productId ? productName(f.productId) : '';
+  const main = f.preset === 'custom' ? range : presetLabel(f.preset);
+  const rest = [f.preset === 'custom' ? '' : range, prod].filter(Boolean).join(' · ');
+  mount(els.periodLabel,
+    h('span', { class: 'pb-main' }, main || 'Период'),
+    rest && h('span', { class: 'pb-range' }, rest));
+  els.periodBtn.setAttribute('aria-label', `Период: ${[main, rest].filter(Boolean).join(', ')}. Изменить`);
 
   for (const b of els.mpSeg.querySelectorAll('button')) {
     b.setAttribute('aria-pressed', String((b.dataset.mp || null) === f.marketplace));
@@ -77,18 +78,8 @@ function renderFilterControls() {
     h('option', { value: '' }, 'Все товары'),
     products.map((p) => h('option', { value: String(p.id), selected: p.id === f.productId }, `${p.name} · ${p.sku}`)));
   els.productSelect.value = f.productId ? String(f.productId) : '';
-
-  const range = state.meta?.dataRange;
-  if (!range?.min) {
-    mount(els.dataRange, state.meta ? 'Данных пока нет' : '');
-    return;
-  }
-  const p = filterParams();
-  const outside = f.preset !== 'all' && p.from && p.to && (p.to < range.min || p.from > range.max);
-  mount(els.dataRange,
-    `Данные есть с ${dateShort(range.min)} по ${dateFull(range.max)}`,
-    outside && [' · ', h('button', { type: 'button', class: 'link', onClick: () => setFilters({ preset: 'all' }) }, 'Показать всё время')]);
 }
+narrowMq.addEventListener('change', () => renderFilterControls());
 
 function setFilters(patch) {
   const next = { ...state.filters, ...patch };
@@ -136,36 +127,58 @@ function datesFields(onApply) {
   return form;
 }
 
-function openDatesPopover(anchor) {
-  const pop = popover(anchor, datesFields((from, to) => {
-    pop.close();
-    setFilters({ preset: 'custom', from, to });
-  }), { label: 'Период: свои даты', width: 320 });
+/** «с 1 по 10 декабря 2026» */
+function dataRangeText(r) {
+  const a = periodTitle(r.min, r.min);
+  const b = periodTitle(r.max, r.max);
+  const sameMonth = r.min.slice(0, 7) === r.max.slice(0, 7);
+  return `Данные есть с ${sameMonth ? Number(r.min.slice(8)) : a} по ${b} ${r.max.slice(0, 4)}`;
+}
+
+/** Содержимое выбора периода: пресеты (один клик), свои даты, строка о границах данных. */
+function periodChooser(close) {
+  const f = state.filters;
+  const range = state.meta?.dataRange;
+  return [
+    h('div', { class: 'plist-menu', role: 'group', 'aria-label': 'Период' }, PRESETS.map((p) => {
+      const d = presetDates(p.key);
+      const on = f.preset === p.key;
+      return h('button', {
+        type: 'button',
+        class: 'pitem',
+        'aria-pressed': String(on),
+        onClick: () => {
+          close();
+          if (!on) setFilters({ preset: p.key });
+        },
+      }, on ? icon('check') : h('span', { class: 'ico' }), h('span', null, p.label), h('span', { class: 'pitem-range' }, shortRange(d.from, d.to)));
+    })),
+    h('h3', { class: 'pop-sub' }, 'Свои даты'),
+    datesFields((from, to) => {
+      close();
+      setFilters({ preset: 'custom', from, to });
+    }),
+    range?.min
+      ? h('p', { class: 'pop-foot' }, dataRangeText(range))
+      : state.meta && h('p', { class: 'pop-foot' }, 'Данных пока нет'),
+  ];
+}
+
+function openPeriodPopover(anchor) {
+  let pop = null;
+  const box = h('div', null, periodChooser(() => pop?.close(true)));
+  pop = popover(anchor, box, { label: 'Период', width: 320, cls: 'popover-period', toggle: true });
 }
 
 function openPeriodSheet() {
   const dlg = els.sheet;
   const f = state.filters;
   const close = () => dlg.close();
-  const range = state.meta?.dataRange;
   mount(dlg,
     h('div', { class: 'sheet-head' },
       h('h2', { id: 'sheetTitle' }, 'Период и товар'),
       h('button', { type: 'button', class: 'btn-icon', 'aria-label': 'Закрыть', onClick: close }, icon('close'))),
-    h('div', { class: 'sheet-list', role: 'group', 'aria-label': 'Период' }, PRESETS.map((p) => h('button', {
-      type: 'button',
-      class: 'sheet-item',
-      'aria-pressed': String(f.preset === p.key),
-      onClick: () => {
-        close();
-        setFilters({ preset: p.key });
-      },
-    }, p.label))),
-    h('h3', { class: 'sheet-sub' }, 'Свои даты'),
-    datesFields((from, to) => {
-      close();
-      setFilters({ preset: 'custom', from, to });
-    }),
+    periodChooser(close),
     h('label', { class: 'field' }, h('span', { class: 'flabel' }, 'Товар'),
       h('select', {
         class: 'select',
@@ -175,7 +188,6 @@ function openPeriodSheet() {
         },
       }, h('option', { value: '' }, 'Все товары'),
       (state.meta?.products ?? []).map((p) => h('option', { value: String(p.id), selected: p.id === f.productId }, `${p.name} · ${p.sku}`)))),
-    range?.min && h('p', { class: 'muted' }, `Данные есть с ${dateShort(range.min)} по ${dateFull(range.max)}`),
   );
   dlg.showModal();
 }
@@ -183,7 +195,8 @@ function openPeriodSheet() {
 els.sheet.addEventListener('click', (e) => {
   if (e.target === els.sheet) els.sheet.close();
 });
-els.periodMobileBtn.addEventListener('click', openPeriodSheet);
+els.sheet.addEventListener('close', () => els.periodBtn.focus());
+els.periodBtn.addEventListener('click', () => (isNarrow() ? openPeriodSheet() : openPeriodPopover(els.periodBtn)));
 els.mpSeg.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (b) setFilters({ marketplace: b.dataset.mp || null });
@@ -203,13 +216,14 @@ async function load({ flash = false, created = null } = {}) {
   try {
     const p = filterParams();
     const signal = my.signal;
-    const [meta, dash, sales, receipts] = await Promise.all([
+    const [meta, dash, sales, receipts, returns] = await Promise.all([
       api('/api/meta', { signal }),
       api('/api/dashboard', { params: p, signal }),
       api('/api/sales', { params: p, signal }),
       api('/api/receipts', { params: { from: p.from, to: p.to, productId: p.productId }, signal }),
+      api('/api/returns', { params: p, signal }),
     ]);
-    Object.assign(state, { meta, dash, sales, receipts, error: null });
+    Object.assign(state, { meta, dash, sales, receipts, returns, error: null });
     renderAll();
     if (snap) applyFlash(snap);
     if (created) for (const el of document.querySelectorAll(`[data-op="${created.kind}:${created.id}"]`)) flashEl(el);
@@ -234,14 +248,14 @@ function setBusy(on) {
 function renderAll() {
   const d = state.dash;
   els.loadError.hidden = true;
-  for (const s of [els.secA, els.secB, els.secC, els.secD, els.secE, els.secF]) s.hidden = false;
+  for (const s of sections()) s.hidden = false;
   renderFilterControls();
   renderWarnings(els.secWarn, d.warnings ?? []);
-  renderA(els.secA, d);
-  renderB(els.secB, d);
-  renderC(els.secC, d);
-  renderD(els.secD, d);
-  renderE(els.secE, d);
+  renderEmpty(els.secEmpty, d, state.meta);
+  renderTiles(els.secTiles, d);
+  // Пустой период: разбивка пустая по определению — объяснение даёт плашка над плитками.
+  els.secBreakdown.hidden = isEmptyDash(d);
+  if (!els.secBreakdown.hidden) renderBreakdown(els.secBreakdown, d);
   renderF(els.secF);
 }
 
@@ -249,14 +263,15 @@ function renderError() {
   const e = state.error;
   const serverDown = !(e instanceof ApiError) || e.status === 0 || e.status >= 500;
   const text = serverDown
-    ? 'Не удалось загрузить сводку. Сервер не ответил — проверьте, что он запущен, и повторите.'
-    : `Не удалось загрузить сводку: ${e.message}`;
+    ? 'Не удалось загрузить данные. Сервер не ответил — проверьте, что он запущен, и повторите.'
+    : `Не удалось загрузить данные: ${e.message}`;
   mount(els.loadError, h('div', { class: `alert alert-loss${state.dash ? '' : ' alert-big'}`, role: 'alert' },
     h('p', null, text),
     h('button', { type: 'button', class: 'btn', onClick: () => load() }, 'Повторить')));
   els.loadError.hidden = false;
   if (!state.dash) {
-    for (const s of [els.secA, els.secB, els.secC, els.secD, els.secE, els.secF]) s.hidden = true;
+    for (const s of sections()) s.hidden = true;
+    els.secEmpty.hidden = true;
   }
 }
 
@@ -284,30 +299,55 @@ actions.afterMutation = async ({ kind, id, date }) => {
   const backToForm = drawer.below()?.isForm;
   if (backToForm) drawer.back();
   else drawer.close();
-  state.tab = kind === 'sale' ? 'sales' : 'receipts';
+  state.tab = { sale: 'sales', receipt: 'receipts', return: 'returns' }[kind] ?? 'sales';
   await load({ flash: true, created: { kind, id } });
   const p = state.dash?.period;
   const inPeriod = !p?.from || (date >= p.from && date <= p.to);
-  const what = kind === 'sale' ? 'Продажа добавлена' : 'Поступление добавлено';
+  const what = { sale: 'Продажа добавлена', receipt: 'Поступление добавлено', return: 'Возврат оформлен' }[kind];
+  const pronoun = { sale: 'Она', receipt: 'Оно', return: 'Он' }[kind];
   if (inPeriod) toast(`${what}, отчёт пересчитан`);
-  else toast(`${what}. ${kind === 'sale' ? 'Она' : 'Оно'} вне выбранного периода —`, { action: { label: 'Показать', onClick: () => setFilters({ preset: 'all' }) } });
+  else toast(`${what}. ${pronoun} вне выбранного периода —`, { action: { label: 'Показать', onClick: () => setFilters({ preset: 'all' }) } });
+};
+
+const DELETE_TEXT = {
+  sale: {
+    title: (op) => `Удалить продажу №${op.id}?`,
+    what: (op) => `Расходы ${op.returns?.length ? 'и возвраты ' : ''}по продаже удалятся вместе с ней. `,
+    path: 'sales',
+    without: 'этой продажи',
+    done: 'Продажа удалена, отчёт пересчитан',
+  },
+  receipt: {
+    title: (op) => `Удалить партию №${op.id}?`,
+    what: () => '',
+    path: 'receipts',
+    without: 'этой партии',
+    done: 'Поступление удалено, отчёт пересчитан',
+  },
+  return: {
+    title: (op) => `Удалить возврат №${op.id}?`,
+    what: (op) => `Продажа №${op.saleId} снова будет учтена без этого возврата, расходы возврата удалятся. `,
+    path: 'returns',
+    without: 'этого возврата',
+    done: 'Возврат удалён, отчёт пересчитан',
+  },
 };
 
 actions.deleteOperation = (kind, op) => {
-  const isSale = kind === 'sale';
+  const t = DELETE_TEXT[kind];
   confirmDialog({
-    title: isSale ? `Удалить продажу №${op.id}?` : `Удалить партию №${op.id}?`,
-    text: `${dateFull(op.date)} · ${op.productName}, ${units(op.qty)}${isSale ? ` · ${mpLabel(op.marketplace)}` : ''}. `
-      + (isSale ? 'Расходы по продаже удалятся вместе с ней. ' : '')
+    title: t.title(op),
+    text: `${dateFull(op.date)} · ${op.productName}, ${units(op.qty)}${op.marketplace ? ` · ${mpLabel(op.marketplace)}` : ''}. `
+      + t.what(op)
       + 'Себестоимость и остатки пересчитаются по FIFO.',
     confirmLabel: 'Удалить',
     onConfirm: async () => {
       try {
-        await api(`/api/${isSale ? 'sales' : 'receipts'}/${op.id}`, { method: 'DELETE' });
+        await api(`/api/${t.path}/${op.id}`, { method: 'DELETE' });
       } catch (e) {
         if (e instanceof ApiError && e.status === 422 && e.body?.shortages?.length) {
           const s = e.body.shortages;
-          throw new Error(`Нельзя удалить: без ${isSale ? 'этой продажи' : 'этой партии'} не хватит товара — `
+          throw new Error(`Нельзя удалить: без ${t.without} не хватит товара — `
             + s.map((x) => `продажа от ${dateShort(x.saleDate)} (${x.productName}, ${mpLabel(x.marketplace)}): ${units(x.qty)}`).join('; ')
             + '. Сначала добавьте поступление или удалите эти продажи.');
         }
@@ -316,7 +356,7 @@ actions.deleteOperation = (kind, op) => {
       }
       drawer.close();
       await load({ flash: true });
-      toast(isSale ? 'Продажа удалена, отчёт пересчитан' : 'Поступление удалено, отчёт пересчитан');
+      toast(t.done);
     },
   });
 };
@@ -325,8 +365,8 @@ actions.deleteOperation = (kind, op) => {
 
 function addMenu(anchor) {
   menu(anchor, [
-    { label: 'Поступление', onSelect: () => actions.openForm('receipt', {}, anchor) },
     { label: 'Продажа', onSelect: () => actions.openForm('sale', {}, anchor) },
+    { label: 'Поступление', onSelect: () => actions.openForm('receipt', {}, anchor) },
   ], { label: 'Добавить' });
 }
 els.addBtn.addEventListener('click', () => addMenu(els.addBtn));
@@ -334,11 +374,12 @@ els.fab.addEventListener('click', () => addMenu(els.fab));
 
 els.moreBtn.addEventListener('click', () => {
   const items = [];
-  if (isNarrow()) items.push({ label: 'Синхронизировать с МП', onSelect: () => runSync(els.moreBtn) });
+  items.push({ label: 'Загрузить демо-возвраты', onSelect: loadDemoReturns });
   items.push({ label: 'Сбросить демо-данные', danger: true, onSelect: resetDemo });
   menu(els.moreBtn, items, { label: 'Ещё действия' });
 });
 els.syncBtn.addEventListener('click', () => runSync(els.syncBtn));
+actions.sync = () => runSync(els.syncBtn);
 
 let syncing = false;
 async function runSync(anchor) {
@@ -348,7 +389,7 @@ async function runSync(anchor) {
   const label = els.syncBtn.querySelector('.sync-label');
   els.syncBtn.disabled = true;
   els.syncBtn.classList.add('is-spinning');
-  label.textContent = 'Синхронизируем…';
+  label.textContent = 'Загружаем…';
   let content;
   try {
     const res = await api('/api/sync', { method: 'POST' });
@@ -362,7 +403,7 @@ async function runSync(anchor) {
     syncing = false;
     els.syncBtn.disabled = false;
     els.syncBtn.classList.remove('is-spinning');
-    label.textContent = 'Синхронизировать с МП';
+    label.textContent = 'Загрузить';
   }
   const target = anchor.offsetParent ? anchor : els.moreBtn;
   const pop = popover(target, content, { role: 'status', label: 'Результат синхронизации', width: 340, align: 'end', focusFirst: false });
@@ -393,9 +434,35 @@ function syncResult(res) {
         h('td', { class: 'num' }, num(sum('updated')))))),
     failed.map((b) => h('p', { class: 'is-loss' }, `${mpLabel(b.marketplace)}: ошибка загрузки — ${b.error}`)),
     h('p', null, changed === 0 ? 'Новых операций нет, данные актуальны' : 'Отчёт пересчитан'),
-    unmatched > 0 && h('p', { class: 'warn-ink' }, `Не распознано: ${num(unmatched)} — привяжите артикулы`),
+    unmatched > 0 && h('p', { class: 'warn-ink' }, `Не распознано: ${num(unmatched)} — подробности в предупреждениях`),
     h('div', { class: 'sync-foot' }, h('button', { type: 'button', class: 'btn', 'data-close': '' }, 'Закрыть')),
   );
+}
+
+/** Сценарий демо-возвратов: sync с ?scenario=returns (идемпотентно), затем обычный пересчёт. */
+async function loadDemoReturns() {
+  if (syncing) {
+    toast('Синхронизация уже идёт — подождите пару секунд');
+    return;
+  }
+  syncing = true;
+  els.syncBtn.disabled = true;
+  try {
+    await api('/api/sync', { method: 'POST', params: { scenario: 'returns' } });
+  } catch (e) {
+    toast(e instanceof ApiError && e.status === 0
+      ? 'Сервер не ответил — проверьте, что он запущен.'
+      : `Не удалось загрузить демо-возвраты: ${e.message}`);
+    return;
+  } finally {
+    syncing = false;
+    els.syncBtn.disabled = false;
+  }
+  state.tab = 'returns';
+  await load({ flash: true });
+  const n = state.dash?.totals?.returnsCount ?? 0;
+  if (n > 0) toast('Демо-возвраты загружены, отчёт пересчитан');
+  else toast('Демо-возвраты загружены, но в выбранный период не попали —', { action: { label: 'Показать', onClick: () => setFilters({ preset: 'all' }) } });
 }
 
 function resetDemo() {

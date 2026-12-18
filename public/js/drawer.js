@@ -132,7 +132,11 @@ export function closeNow() {
   const el = opener;
   opener = null;
   if (el && el.isConnected) el.focus();
-  else if (el?.dataset?.focusKey) document.querySelector(`[data-focus-key="${CSS.escape(el.dataset.focusKey)}"]`)?.focus();
+  else if (el?.dataset?.focusKey) {
+    // Узкая и широкая версии блока несут одинаковые ключи; фокус — на ту, что видна.
+    const same = document.querySelectorAll(`[data-focus-key="${CSS.escape(el.dataset.focusKey)}"]`);
+    [...same].find((n) => n.offsetParent !== null)?.focus();
+  }
 }
 
 function sync() {

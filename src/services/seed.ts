@@ -20,7 +20,9 @@ const MARKETPLACE_NAMES: [string, string][] = [['ozon', 'Ozon'], ['wb', 'Wildber
 const CLEAR_SQL = `
   DELETE FROM fifo_shortages;
   DELETE FROM fifo_allocations;
+  DELETE FROM fifo_return_layers;
   DELETE FROM expenses;
+  DELETE FROM returns;
   DELETE FROM sales;
   DELETE FROM receipts;
   DELETE FROM raw_marketplace_events;

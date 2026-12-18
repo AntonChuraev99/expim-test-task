@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Сводка — управленческая аналитика Ozon и WB</title>
   <link rel="icon" href="data:,">
+  <link rel="preload" href="/fonts/golos-text-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -14,67 +15,53 @@
 
   <header class="top" id="top">
     <div class="top-in">
-      <div class="top-row1">
-        <h1>Сводка</h1>
-        <div class="top-actions">
-          <button type="button" class="btn" id="syncBtn"><span class="ico-slot" data-icon="sync"></span><span class="sync-label">Синхронизировать с МП</span></button>
-          <button type="button" class="btn btn-primary" id="addBtn" aria-haspopup="menu" aria-expanded="false"><span class="ico-slot" data-icon="plus"></span>Добавить<span class="ico-slot" data-icon="chevronDown"></span></button>
-          <button type="button" class="btn btn-icon" id="moreBtn" aria-label="Ещё действия" aria-haspopup="menu" aria-expanded="false"><span class="ico-slot" data-icon="more"></span></button>
-        </div>
+      <h1>Учёт Ozon и WB</h1>
+      <button type="button" class="btn period-btn" id="periodBtn" aria-haspopup="dialog" aria-expanded="false"><span class="pb-text" id="periodLabel">Период</span><span class="ico-slot" data-icon="chevronDown"></span></button>
+      <div class="seg" id="mpSeg" role="group" aria-label="Площадка">
+        <button type="button" data-mp="" aria-pressed="true">Все</button>
+        <button type="button" data-mp="ozon" aria-pressed="false" aria-label="Ozon"><span class="mpb mpb-ozon" aria-hidden="true">OZ</span><span class="mp-name">Ozon</span></button>
+        <button type="button" data-mp="wb" aria-pressed="false" aria-label="Wildberries"><span class="mpb mpb-wb" aria-hidden="true">WB</span><span class="mp-name">WB</span></button>
       </div>
-      <div class="top-row2">
-        <div class="seg seg-period" id="periodSeg" role="group" aria-label="Период"></div>
-        <button type="button" class="btn period-mobile" id="periodMobileBtn" aria-haspopup="dialog"><span id="periodMobileLabel">Этот месяц</span><span class="ico-slot" data-icon="chevronDown"></span></button>
-        <div class="seg" id="mpSeg" role="group" aria-label="Площадка">
-          <button type="button" data-mp="" aria-pressed="true">Все</button>
-          <button type="button" data-mp="ozon" aria-pressed="false">Ozon</button>
-          <button type="button" data-mp="wb" aria-pressed="false">WB</button>
-        </div>
-        <label class="select-wrap product-filter">
-          <span class="sr-only">Товар</span>
-          <select id="productSelect" class="select"><option value="">Все товары</option></select>
-        </label>
-        <p class="range" id="dataRange"></p>
-      </div>
+      <label class="select-wrap product-filter">
+        <span class="sr-only">Товар</span>
+        <select id="productSelect" class="select"><option value="">Все товары</option></select>
+      </label>
+      <span class="top-spacer" aria-hidden="true"></span>
+      <button type="button" class="btn" id="syncBtn" aria-label="Загрузить с площадок" title="Загрузить с площадок"><span class="ico-slot" data-icon="sync"></span><span class="sync-label">Загрузить</span></button>
+      <button type="button" class="btn btn-primary" id="addBtn" aria-haspopup="menu" aria-expanded="false"><span class="ico-slot" data-icon="plus"></span>Добавить<span class="ico-slot" data-icon="chevronDown"></span></button>
+      <button type="button" class="btn btn-icon" id="moreBtn" aria-label="Ещё действия" aria-haspopup="menu" aria-expanded="false"><span class="ico-slot" data-icon="more"></span></button>
     </div>
   </header>
 
-  <main id="main" class="grid">
-    <div id="loadError" class="span-12 load-error" hidden></div>
+  <main id="main" class="page">
+    <div id="loadError" class="load-error" hidden></div>
 
-    <section id="secWarn" class="sec-warn" aria-labelledby="hWarn" hidden></section>
+    <section id="secWarn" aria-labelledby="hWarn" hidden></section>
 
-    <section id="secA" class="panel sec-a" aria-labelledby="hA">
-      <div class="sec-head"><h2 id="hA">Прибыль за период</h2></div>
-      <div class="hero-row"><span class="sk sk-hero"></span><span class="sk sk-pill"></span></div>
-      <span class="sk sk-line"></span>
-      <span class="sk sk-bar"></span>
-      <div class="legend"><span class="sk sk-num"></span><span class="sk sk-num"></span><span class="sk sk-num"></span></div>
+    <section id="secEmpty" aria-label="Нет операций за период" hidden></section>
+
+    <section id="secTiles" aria-labelledby="hTiles">
+      <h2 id="hTiles" class="sr-only">Итог за период</h2>
+      <div class="tiles" aria-hidden="true">
+        <div class="tile t-revenue"><span class="sk sk-label"></span><span class="sk sk-num"></span><span class="sk sk-line"></span></div>
+        <span class="op">−</span>
+        <div class="tile t-cogs"><span class="sk sk-label"></span><span class="sk sk-num"></span><span class="sk sk-line"></span></div>
+        <span class="op">−</span>
+        <div class="tile t-expenses"><span class="sk sk-label"></span><span class="sk sk-num"></span><span class="sk sk-line"></span></div>
+        <span class="op">=</span>
+        <div class="tile result"><span class="sk sk-label"></span><span class="sk sk-num"></span><span class="sk sk-line"></span></div>
+        <div class="tile stock"><span class="sk sk-label"></span><span class="sk sk-num"></span><span class="sk sk-line"></span></div>
+      </div>
     </section>
 
-    <section id="secB" class="panel sec-b" aria-labelledby="hB">
-      <div class="sec-head"><h2 id="hB">Деньги в остатках</h2></div>
-      <span class="sk sk-big"></span>
-      <span class="sk sk-line"></span><span class="sk sk-line"></span><span class="sk sk-line"></span>
-    </section>
-
-    <section id="secC" class="panel sec-c" aria-labelledby="hC">
-      <div class="sec-head"><h2 id="hC">Прибыль по товарам</h2></div>
+    <section id="secBreakdown" class="card" aria-labelledby="hBreakdown">
+      <h2 id="hBreakdown" class="sr-only">Разбивка итога</h2>
+      <span class="sk sk-tab"></span>
       <span class="sk sk-row"></span><span class="sk sk-row"></span><span class="sk sk-row"></span>
     </section>
 
-    <section id="secD" class="panel sec-d" aria-labelledby="hD">
-      <div class="sec-head"><h2 id="hD">Расходы площадок</h2></div>
-      <span class="sk sk-row"></span><span class="sk sk-row"></span>
-    </section>
-
-    <section id="secE" class="panel sec-e" aria-labelledby="hE">
-      <div class="sec-head"><h2 id="hE">По площадкам</h2></div>
-      <span class="sk sk-row"></span><span class="sk sk-row"></span>
-    </section>
-
-    <section id="secF" class="panel sec-f" aria-labelledby="hF">
-      <h2 id="hF" class="sr-only">Операции</h2>
+    <section id="secF" class="card ops-card" aria-labelledby="hF">
+      <div class="card-head"><h2 id="hF">Операции</h2></div>
       <span class="sk sk-row"></span><span class="sk sk-row"></span><span class="sk sk-row"></span>
     </section>
   </main>

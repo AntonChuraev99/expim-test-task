@@ -1,6 +1,6 @@
-// Предупреждения, блок A «Прибыль за период» и блок B «Деньги в остатках».
+// Полоса «Требует внимания», ряд итогов, плашка пустого периода и общие для шторок полоса структуры и стопка партий.
 import { h, icon, mount } from '../dom.js';
-import { actions, EXPENSE_KEYS, EXPENSE_NAMES, filterParams, productName } from '../store.js';
+import { actions, filterParams, hasReturns, productName, state } from '../store.js';
 import { dateShort, dayMonth, mpLabel, pct, pctOf, periodTitle, plural, rub, units, num } from '../../format.js';
 
 const FIFO_TIP = 'Себестоимость по ценам самых ранних партий, которые были на складе на дату продажи';
@@ -29,13 +29,25 @@ export function renderWarnings(sec, warnings) {
       ],
     ));
   }
-  const byMp = new Map();
+  // Группы по (площадка, причина): непривязанный артикул и возврат без исходной продажи чинятся по-разному.
+  const groups = new Map();
   for (const w of warnings.filter((x) => x.type === 'unmatched')) {
-    if (!byMp.has(w.marketplace)) byMp.set(w.marketplace, []);
-    byMp.get(w.marketplace).push(w);
+    const key = `${w.marketplace}\u0000${w.reason}`;
+    if (!groups.has(key)) groups.set(key, { mp: w.marketplace, reason: w.reason, list: [] });
+    groups.get(key).list.push(w);
   }
-  for (const [mp, list] of byMp) {
+  for (const { mp, reason, list } of groups.values()) {
     const n = list.length;
+    const more = [h('button', { type: 'button', class: 'link', onClick: (e) => actions.openDetail('unmatched', { marketplace: mp }, e.currentTarget) }, 'Подробнее')];
+    if (reason === 'orphan_return') {
+      const lead = plural(n, ['Не учтён', 'Не учтены', 'Не учтено']);
+      items.push(warnItem(
+        [h('b', null, `${lead} ${n} ${plural(n, ['возврат', 'возврата', 'возвратов'])} ${mpLabel(mp)}:`),
+          n === 1 ? ' исходная продажа не пришла в выгрузке.' : ' исходные продажи не пришли в выгрузке.'],
+        more,
+      ));
+      continue;
+    }
     const skus = [...new Set(list.map((w) => w.externalSku).filter(Boolean))];
     const lead = n % 10 === 1 && n % 100 !== 11 ? 'Не распознана' : 'Не распознано';
     const skuText = skus.length === 0
@@ -45,7 +57,7 @@ export function renderWarnings(sec, warnings) {
         : `артикулы ${skus.join(', ')} не привязаны к товарам.`;
     items.push(warnItem(
       [h('b', null, `${lead} ${n} ${plural(n, ['операция', 'операции', 'операций'])} ${mpLabel(mp)}:`), ` ${skuText}`],
-      [h('button', { type: 'button', class: 'link', onClick: (e) => actions.openDetail('unmatched', { marketplace: mp }, e.currentTarget) }, 'Подробнее')],
+      more,
     ));
   }
 
@@ -70,7 +82,7 @@ export function renderWarnings(sec, warnings) {
     : null;
   mount(sec,
     h('h2', { id: 'hWarn', class: 'sr-only' }, 'Предупреждения'),
-    h('div', { class: 'warn' }, items[0], restBox, more),
+    h('div', { class: 'attn' }, items[0], restBox, more),
   );
 }
 
@@ -82,65 +94,187 @@ function warnItem(text, acts) {
   );
 }
 
-// ─── A. Прибыль за период ──────────────────────────────────────────────────
+// ─── Ряд итогов ────────────────────────────────────────────────────────────
 
-export function contextText() {
-  const f = filterParams();
-  const mp = f.marketplace ? mpLabel(f.marketplace) : 'Ozon и WB';
-  const prod = f.productId ? productName(f.productId) : 'все товары';
-  return `${mp}, ${prod}`;
+/** Нет ни продаж, ни расходов, ни возвратов за период. */
+export function isEmptyDash(dash) {
+  const t = dash.totals;
+  return t.salesCount === 0 && t.expenses.total === 0 && t.revenue === 0 && !hasReturns(t);
 }
 
-function periodPhrase(period) {
-  return period?.from && period?.to ? periodTitle(period.from, period.to) : 'всё время';
-}
-
-export function renderA(sec, dash) {
+/**
+ * Четыре плитки: выручка − себестоимость − расходы = результат; «Деньги в товаре» — полосой ниже.
+ * У каждого члена формулы свой цвет и знак (цвет — тот же, что в полосе «куда ушла выручка» в шторке),
+ * чтобы плитки не сливались. Полоски доли убраны: без подписи их не читали.
+ * Клик по плитке открывает расчёт в шторке.
+ */
+export function renderTiles(sec, dash) {
   const t = dash.totals;
   const exp = t.expenses;
-  const isEmpty = t.salesCount === 0 && exp.total === 0 && t.revenue === 0;
+  const st = dash.stock;
+  const empty = isEmptyDash(dash);
   const loss = t.profit < 0;
-  const open = (kind, opts = {}) => (e) => actions.openDetail(kind, opts, e.currentTarget);
+  const p = dash.period;
+  const forPeriod = p?.from && p?.to ? `за ${periodTitle(p.from, p.to, { short: true })}` : 'за всё время';
+  const open = (kind) => (e) => actions.openDetail(kind, {}, e.currentTarget);
 
-  const head = h('div', { class: 'sec-head' },
-    h('h2', { id: 'hA' }, `Прибыль за ${periodPhrase(dash.period)}`),
-    h('span', { class: 'sec-note' }, contextText()),
-  );
+  const tile = ({ key, cls, kind, label, labelExtra, glyph, value, valueFlash, sub }) => h('button', {
+    type: 'button',
+    class: `tile ${cls}`,
+    'data-focus-key': key,
+    'aria-label': `${label} ${rub(value)}, открыть расчёт`,
+    onClick: open(kind),
+  },
+  h('span', { class: 't-label' },
+    h('span', { class: 't-label-text' }, glyph && h('span', { class: 't-glyph' }, icon(glyph)), label, labelExtra),
+    icon('chevronRight')),
+  h('span', { class: 't-val', 'data-flash': valueFlash }, rub(value)),
+  h('span', { class: 't-sub' }, sub));
+  const op = (sign) => h('span', { class: 'op', 'aria-hidden': 'true' }, sign);
 
-  const hero = h('div', { class: 'hero-row' },
-    h('button', {
-      type: 'button',
-      class: `hero cellbtn${loss ? ' is-loss' : ''}`,
-      'data-flash': 'profit',
-      'data-focus-key': 'a:profit',
-      'aria-label': `Прибыль ${rub(t.profit)}, открыть расчёт`,
-      onClick: open('profit'),
-    }, rub(t.profit)),
-    h('span', { class: `pill ${t.margin == null ? '' : t.margin < 0 ? 'neg' : 'pos'}`, 'data-flash': 'margin' },
-      loss ? `убыток · маржа ${pct(t.margin)}` : `маржа ${pct(t.margin)}`),
-    h('span', { class: 'muted' }, `${units(t.unitsSold)} · ${num(t.salesCount)} ${plural(t.salesCount, ['продажа', 'продажи', 'продаж'])}`),
-  );
+  const revenueSub = empty ? forPeriod
+    : hasReturns(t) ? h('span', { class: 'ret' }, `возвраты ${rub(-t.refunds)}`)
+      : `${units(t.unitsSold)}, ${num(t.salesCount)} ${plural(t.salesCount, ['продажа', 'продажи', 'продаж'])}`;
+  const resultCls = empty || t.profit === 0 ? 'is-zero' : loss ? 'is-loss' : 'is-profit';
 
-  if (isEmpty) {
-    mount(sec, head, hero, h('div', { class: 'empty-a' },
-      h('p', null, `За ${periodPhrase(dash.period)} продаж нет.`),
-      h('div', { class: 'empty-acts' },
-        h('button', { type: 'button', class: 'btn', onClick: () => actions.setFilters({ preset: 'all' }) }, 'Показать всё время'),
-        h('button', { type: 'button', class: 'btn btn-ghost', onClick: (e) => actions.openForm('sale', {}, e.currentTarget) }, icon('plus'), 'Добавить продажу'),
-      ),
-    ));
+  mount(sec,
+    h('h2', { id: 'hTiles', class: 'sr-only' }, 'Итог за период'),
+    h('div', { class: `tiles${empty ? ' is-empty' : ''}` },
+      tile({ key: 'a:revenue', cls: `t-revenue${empty ? ' is-zero' : ''}`, kind: 'revenue', label: 'Выручка', glyph: 'income', value: t.revenue, valueFlash: 'revenue', sub: revenueSub }),
+      op('−'),
+      tile({
+        key: 'a:cogs',
+        cls: `t-cogs${empty ? ' is-zero' : ''}`,
+        kind: 'cogs',
+        label: 'Себестоимость',
+        glyph: 'box',
+        labelExtra: h('span', { class: 'tip' }, icon('info'), h('span', { class: 'tip-bubble', role: 'tooltip' }, FIFO_TIP)),
+        value: t.cogs,
+        valueFlash: 'cogs',
+        sub: empty ? forPeriod : `по FIFO · ${pctOf(t.cogs, t.revenue)} выручки`,
+      }),
+      op('−'),
+      tile({
+        key: 'a:expenses', cls: `t-expenses${empty ? ' is-zero' : ''}`, kind: 'expenses', label: 'Расходы площадок', glyph: 'receipt', value: exp.total, valueFlash: 'expenses',
+        sub: empty ? forPeriod : `${pctOf(exp.total, t.revenue)} выручки`,
+      }),
+      op('='),
+      tile({
+        key: 'a:profit',
+        cls: `result ${resultCls}`,
+        kind: 'profit',
+        label: loss ? 'Убыток' : 'Прибыль',
+        value: t.profit,
+        valueFlash: 'profit',
+        sub: empty ? forPeriod : h('span', { 'data-flash': 'margin' }, `маржа ${pct(t.margin)}`),
+      }),
+    ),
+    stockStrip(st, open('stock')));
+}
+
+const STRIP_TOP = 3;
+
+/**
+ * «Деньги в товаре» — отдельной строкой под формулой: это снимок склада на дату, а не член расчёта прибыли.
+ * Своя форма (полоса, а не плитка) и гамма себестоимости: деньги в товаре — это закупочная стоимость остатков.
+ */
+function stockStrip(st, onClick) {
+  const items = [...(st.items ?? [])].filter((i) => i.qty > 0).sort((a, b) => b.value - a.value);
+  const top = items.slice(0, STRIP_TOP);
+  const rest = items.slice(STRIP_TOP);
+  const restValue = rest.reduce((s, i) => s + i.value, 0);
+  const where = filterParams().marketplace ? `склад общий для Ozon и WB, на ${dayMonth(st.asOf)}` : `остаток на ${dayMonth(st.asOf)}`;
+  const parts = items.length
+    ? [
+      h('span', { class: 'ss-bar', 'aria-hidden': 'true' },
+        top.map((i, n) => h('i', { class: `ss-seg ss-c${n}`, style: `flex-grow:${i.value}` })),
+        restValue > 0 && h('i', { class: 'ss-seg ss-rest', style: `flex-grow:${restValue}` })),
+      h('span', { class: 'ss-items' },
+        top.map((i, n) => h('span', { class: 'ss-item' },
+          h('i', { class: `ss-sw ss-c${n}` }),
+          h('span', { class: 'ss-name' }, i.name),
+          h('b', null, rub(i.value)),
+          h('span', { class: 'ss-qty' }, units(i.qty)))),
+        rest.length > 0 && h('span', { class: 'ss-item' },
+          h('i', { class: 'ss-sw ss-rest' }),
+          h('span', { class: 'ss-name' }, `ещё ${num(rest.length)} ${plural(rest.length, ['товар', 'товара', 'товаров'])}`),
+          h('b', null, rub(restValue)))),
+    ]
+    : h('span', { class: 'ss-items ss-none' }, 'Склад пуст');
+  return h('button', {
+    type: 'button',
+    class: 'stock-strip',
+    'data-focus-key': 'b:value',
+    'aria-label': `Деньги в товаре ${rub(st.totalValue)}, ${units(st.totalQty)}, ${where}. Открыть по партиям`,
+    onClick,
+  },
+  h('span', { class: 'ss-head' },
+    h('span', { class: 'ss-label' }, 'Деньги в товаре'),
+    h('span', { class: 'ss-asof' }, where)),
+  h('span', { class: 'ss-val' },
+    h('span', { class: 'ss-num', 'data-flash': 'stockValue' }, rub(st.totalValue)),
+    h('span', { class: 'ss-units', 'data-flash': 'stockQty' }, units(st.totalQty))),
+  h('span', { class: 'ss-parts' }, parts),
+  h('span', { class: 'ss-go' }, 'По партиям', icon('chevronRight')));
+}
+
+/**
+ * Плашка пустого периода — ответ на «почему пусто»: где последние данные и одно действие, чтобы их показать.
+ * Данных нет вообще — предложение загрузить или добавить.
+ */
+export function renderEmpty(sec, dash, meta) {
+  if (!isEmptyDash(dash)) {
+    sec.hidden = true;
+    mount(sec);
     return;
   }
-
-  const revLine = h('div', { class: 'rev-line' },
-    h('span', null, 'Выручка ',
-      h('button', { type: 'button', class: 'cellbtn strong', 'data-flash': 'revenue', 'data-focus-key': 'a:revenue', onClick: open('revenue') }, rub(t.revenue)),
-      ' распределилась так'),
-    h('button', { type: 'button', class: 'link', onClick: open('revenue') }, 'Все продажи'),
-  );
-
-  mount(sec, head, hero, revLine, revenueBar(t), legend(t));
+  const range = meta?.dataRange;
+  const p = dash.period;
+  const f = filterParams();
+  sec.hidden = false;
+  if (!range?.min) {
+    mount(sec, h('div', { class: 'empty-note' },
+      h('p', null, 'Операций пока нет. Загрузите их с площадок или добавьте вручную.'),
+      h('div', { class: 'empty-acts' },
+        h('button', { type: 'button', class: 'btn', onClick: () => actions.sync() }, icon('sync'), 'Загрузить'),
+        h('button', { type: 'button', class: 'btn btn-primary', onClick: (e) => actions.openForm('sale', {}, e.currentTarget) }, icon('plus'), 'Добавить продажу'))));
+    return;
+  }
+  const periodText = p?.from && p?.to ? periodTitle(p.from, p.to) : 'всё время';
+  const filtered = f.productId || f.marketplace;
+  const who = [f.productId && `«${productName(f.productId)}»`, f.marketplace && mpLabel(f.marketplace)].filter(Boolean).join(' на ');
+  const insideData = p?.from && p.from <= range.max && p.to >= range.min;
+  let text;
+  let act;
+  if (filtered && (insideData || !p?.from)) {
+    // Период с данными, но фильтр товара или площадки их отсекает.
+    text = `У ${who} нет операций за ${periodText}.`;
+    act = h('button', { type: 'button', class: 'link', onClick: () => actions.setFilters({ productId: null, marketplace: null }) }, 'Показать все товары и площадки');
+  } else if (state.receipts?.length) {
+    // Продаж нет, но журнал показывает поступления за период — «операций нет» противоречило бы ему.
+    text = `За ${periodText} продаж и расходов нет, только поступления: ${num(state.receipts.length)}.`;
+    act = h('button', {
+      type: 'button',
+      class: 'link',
+      onClick: () => {
+        const tab = document.getElementById('tab-receipts');
+        tab?.click();
+        tab?.scrollIntoView({ block: 'center' });
+      },
+    }, 'Показать поступления');
+  } else {
+    const last = periodTitle(range.max, range.max);
+    text = `За ${periodText} операций нет. Последние данные — за ${last}.`;
+    act = h('button', {
+      type: 'button',
+      class: 'link',
+      onClick: () => actions.setFilters({ preset: 'custom', from: range.min, to: range.max }),
+    }, `Показать ${periodTitle(range.min, range.max)}`);
+  }
+  mount(sec, h('div', { class: 'empty-note', role: 'status' }, h('p', null, text), h('div', { class: 'empty-acts' }, act)));
 }
+
+// ─── Для шторок ────────────────────────────────────────────────────────────
 
 const SEG = [
   { key: 'cogs', name: 'Себестоимость', cls: 'seg-cogs' },
@@ -151,132 +285,55 @@ const SEG = [
   { key: 'profit', name: 'Прибыль', cls: 'seg-profit' },
 ];
 
-/** Полоса «куда ушла выручка»: себестоимость, статьи расходов, прибыль. При убытке — отметка выручки и штриховка. */
-function revenueBar(t) {
-  const exp = t.expenses;
-  const values = {
-    cogs: t.cogs,
+function structureValues(m) {
+  const exp = m.expenses;
+  return {
+    cogs: m.cogs,
     commission: exp.commission,
     logistics: exp.logistics,
     advertising: exp.advertising,
     other: exp.other,
-    profit: Math.max(0, t.profit),
+    profit: Math.max(0, m.profit),
   };
-  const costs = Math.max(0, t.cogs) + Math.max(0, exp.commission) + Math.max(0, exp.logistics)
-    + Math.max(0, exp.advertising) + Math.max(0, exp.other);
-  const scale = Math.max(t.revenue, costs) || 1;
-  const segs = SEG.filter((s) => values[s.key] > 0).map((s) => {
-    const kind = s.key === 'cogs' ? ['cogs', {}] : s.key === 'profit' ? ['profit', {}] : ['expenses', { category: s.key }];
-    return h('button', {
-      type: 'button',
-      class: `bseg ${s.cls}`,
-      style: `flex-grow:${(values[s.key] / scale).toFixed(5)}`,
-      'aria-label': `${s.name} ${rub(values[s.key])}`,
-      title: `${s.name} ${rub(values[s.key])}`,
-      'data-focus-key': `bar:${s.key}`,
-      onClick: (e) => actions.openDetail(kind[0], kind[1], e.currentTarget),
-    });
-  });
-  const wrap = h('div', { class: `bar-wrap${t.profit < 0 ? ' is-loss' : ''}` }, h('div', { class: 'bar' }, segs));
-  if (t.profit < 0) {
-    const at = (Math.max(0, t.revenue) / scale) * 100;
-    wrap.append(
-      h('div', { class: 'bar-hatch', style: `left:${at}%`, 'aria-hidden': 'true' }),
-      h('div', { class: `bar-mark${at < 15 ? ' mark-start' : ''}`, style: `left:${at}%`, 'aria-hidden': 'true' }, h('span', null, 'выручка')),
-      h('div', { class: 'bar-loss-label' }, `Убыток ${rub(t.profit)}`),
-    );
-  }
-  return wrap;
 }
 
-function legend(t) {
-  const exp = t.expenses;
-  const open = (kind, opts = {}) => (e) => actions.openDetail(kind, opts, e.currentTarget);
-  const loss = t.profit < 0;
-
-  const cogs = h('div', { class: 'lg-col' },
-    h('button', { type: 'button', class: 'lg-item', 'aria-describedby': 'fifoTip', 'data-focus-key': 'lg:cogs', onClick: open('cogs') },
-      h('span', { class: 'lg-name' }, h('i', { class: 'sw seg-cogs' }), 'Себестоимость FIFO',
-        h('span', { class: 'tip', title: FIFO_TIP }, icon('info'), h('span', { class: 'tip-bubble', role: 'tooltip', id: 'fifoTip' }, FIFO_TIP))),
-      h('span', { class: 'lg-val' }, h('b', { 'data-flash': 'cogs' }, rub(t.cogs)), h('small', null, pctOf(t.cogs, t.revenue)))),
-  );
-
-  const subs = EXPENSE_KEYS.filter((k) => k !== 'other' || exp.other !== 0).map((k) => h('button', {
-    type: 'button',
-    class: 'lg-sub',
-    'data-focus-key': `lg:${k}`,
-    onClick: open('expenses', { category: k }),
-  }, h('span', { class: 'lg-name' }, h('i', { class: `sw seg-${k}` }), EXPENSE_NAMES[k]), h('span', { class: 'lg-subval' }, rub(exp[k]))));
-
-  const expenses = h('div', { class: 'lg-col' },
-    h('button', { type: 'button', class: 'lg-item', 'data-focus-key': 'lg:expenses', onClick: open('expenses') },
-      h('span', { class: 'lg-name' }, h('i', { class: 'sw sw-exp' }), 'Расходы площадок'),
-      h('span', { class: 'lg-val' }, h('b', { 'data-flash': 'expenses' }, rub(exp.total)), h('small', null, pctOf(exp.total, t.revenue)))),
-    h('div', { class: 'lg-subs' }, subs),
-  );
-
-  const profit = h('div', { class: 'lg-col' },
-    h('button', { type: 'button', class: `lg-item ${loss ? 'is-loss' : 'is-profit'}`, 'data-focus-key': 'lg:profit', onClick: open('profit') },
-      h('span', { class: 'lg-name' }, h('i', { class: `sw ${loss ? 'sw-loss' : 'seg-profit'}` }), loss ? 'Убыток' : 'Прибыль'),
-      h('span', { class: 'lg-val' }, h('b', null, rub(t.profit)), h('small', null, pct(t.margin)))),
-  );
-
-  return h('div', { class: 'legend' }, cogs, expenses, profit);
+/** Полоса «куда ушла выручка»: себестоимость, статьи расходов, прибыль. Без подписей — их даёт легенда. */
+export function revenueBar(m) {
+  const values = structureValues(m);
+  const costs = ['cogs', 'commission', 'logistics', 'advertising', 'other'].reduce((s, k) => s + Math.max(0, values[k]), 0);
+  const scale = Math.max(m.revenue, costs) || 1;
+  const segs = SEG.filter((s) => values[s.key] > 0).map((s) => h('i', {
+    class: `bseg ${s.cls}`,
+    style: `flex-grow:${(values[s.key] / scale).toFixed(5)}`,
+    title: `${s.name} ${rub(values[s.key])}`,
+  }));
+  return h('div', { class: 'bar-wrap', 'aria-hidden': 'true' }, h('div', { class: 'bar' }, segs));
 }
 
-// ─── B. Деньги в остатках ──────────────────────────────────────────────────
-
-export function renderB(sec, dash) {
-  const st = dash.stock;
-  const items = st.items.filter((i) => i.qty > 0).sort((a, b) => b.value - a.value);
-  const maxV = items[0]?.value || 1;
-  const mpSelected = Boolean(filterParams().marketplace);
-
-  const head = h('div', { class: 'sec-head' },
-    h('h2', { id: 'hB' }, 'Деньги в остатках'),
-    h('span', { class: 'sec-note' }, `на ${dayMonth(st.asOf)}`),
-  );
-  const big = h('div', { class: 'big-row' },
-    h('button', {
-      type: 'button',
-      class: 'big cellbtn',
-      'data-flash': 'stockValue',
-      'data-focus-key': 'b:value',
-      'aria-label': `Деньги в остатках ${rub(st.totalValue)}, открыть по партиям`,
-      onClick: (e) => actions.openDetail('stock', {}, e.currentTarget),
-    }, rub(st.totalValue)),
-    h('span', { class: 'muted', 'data-flash': 'stockQty' }, units(st.totalQty)),
-  );
-
-  if (items.length === 0) {
-    mount(sec, head, big, h('p', { class: 'muted stock-empty' }, 'Все партии проданы. ',
-      h('button', { type: 'button', class: 'link', onClick: (e) => actions.openForm('receipt', {}, e.currentTarget) }, '+ Добавить поступление')),
-    stockNote(mpSelected));
-    return;
-  }
-
-  const rows = items.slice(0, 5).map((i) => h('li', null, h('button', {
-    type: 'button',
-    class: 'stock-row',
-    'data-focus-key': `b:${i.productId}`,
-    onClick: (e) => actions.openDetail('stock', { productId: i.productId }, e.currentTarget),
-  },
-  h('span', { class: 'stock-name', title: i.name }, i.name),
-  h('span', { class: 'stock-val' }, rub(i.value)),
-  h('span', { class: 'stock-bar', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(2, (i.value / maxV) * 100).toFixed(1)}%` })),
-  h('span', { class: 'stock-qty' }, units(i.qty)))));
-
-  mount(sec, head, big,
-    h('ol', { class: 'stock-list' }, rows),
-    items.length > 3 && h('button', {
-      type: 'button',
-      class: 'link stock-all',
-      onClick: (e) => actions.openDetail('stock', {}, e.currentTarget),
-    }, `Все остатки: ${items.length} ${plural(items.length, ['товар', 'товара', 'товаров'])}`),
-    stockNote(mpSelected),
-  );
+/** Легенда полосы одной строкой: только доли выручки (суммы — в формуле над ней). */
+export function legend(m) {
+  const values = structureValues(m);
+  const loss = m.profit < 0;
+  const items = SEG.filter((s) => s.key !== 'profit' && (values[s.key] !== 0 || s.key === 'cogs')).map((s) => h('span', { class: 'lg-item' },
+    h('i', { class: `sw ${s.cls}` }), s.name, h('b', null, pctOf(Math.abs(values[s.key]), m.revenue))));
+  items.push(h('span', { class: `lg-item${loss ? ' is-loss' : ''}` },
+    h('i', { class: `sw ${loss ? 'sw-loss' : 'seg-profit'}` }), loss ? 'Убыток' : 'Прибыль', h('b', null, pctOf(Math.abs(m.profit), m.revenue))));
+  return h('div', { class: 'legend' }, items);
 }
 
-function stockNote(mpSelected) {
-  return h('p', { class: 'note' }, mpSelected ? 'Фильтр площадки к остаткам не применяется: склад общий.' : 'Склад общий для Ozon и WB.');
+/** Стопка партий товара в порядке списания FIFO: левая уйдёт первой и отмечена тёмным. */
+export function batchStack(item) {
+  const batches = (item.batches ?? []).filter((b) => b.qtyLeft > 0);
+  if (!batches.length) return null;
+  const next = batches[0];
+  return [
+    h('span', { class: 'stack', 'aria-hidden': 'true' },
+      batches.map((b, n) => h('i', {
+        class: `layer${n === 0 ? ' is-next' : ''}${b.returnId ? ' is-return' : ''}`,
+        style: `flex-grow:${b.value}`,
+        title: `${b.returnId ? 'Возврат' : 'Партия'} от ${dateShort(b.returnDate ?? b.receiptDate)}: ${units(b.qtyLeft)} × ${rub(b.unitCost)}`,
+      }))),
+    h('p', { class: 'stack-note' },
+      `Первой спишется: ${next.returnId ? 'возврат' : 'партия'} от ${dateShort(next.returnDate ?? next.receiptDate)} по ${rub(next.unitCost, { exact: true })}`),
+  ];
 }

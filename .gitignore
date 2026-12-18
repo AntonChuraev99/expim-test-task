@@ -1,2 +1,5 @@
 node_modules
 data/app.db*
+# Снимки экрана для проверки вёрстки
+.impeccable/review/
+.playwright-mcp/

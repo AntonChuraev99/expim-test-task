@@ -7,10 +7,14 @@ export const state = {
   dash: null,
   sales: null,
   receipts: null,
+  returns: null,
   error: null,
   loading: false,
   /** preset: ключ пресета или 'custom' (тогда from/to заданы явно). */
   filters: { preset: DEFAULT_PRESET, from: null, to: null, marketplace: null, productId: null },
+  /** Вкладка разбивки итога: products | marketplaces | expenses. */
+  breakdown: 'products',
+  /** Вкладка операций: sales | receipts | returns. */
   tab: 'sales',
   opsLimit: 20,
   products: { sort: 'profit', dir: 'desc', expanded: new Set(), showAll: false, query: '', lossOnly: false },
@@ -24,6 +28,7 @@ export const actions = {
   afterMutation: async () => {},
   setFilters: () => {},
   deleteOperation: () => {},
+  sync: () => {},
 };
 
 export const EXPENSE_KEYS = ['commission', 'logistics', 'advertising', 'other'];
@@ -112,8 +117,14 @@ export function sliceParams(slice) {
 
 const ZERO = {
   revenue: 0, cogs: 0, grossProfit: 0, profit: 0, margin: null, unitsSold: 0, salesCount: 0,
+  grossRevenue: 0, refunds: 0, cogsReturned: 0, returnedUnits: 0, returnsCount: 0,
   expenses: { commission: 0, logistics: 0, advertising: 0, other: 0, total: 0 },
 };
+
+/** Были ли возвраты в метриках среза (totals, byProduct, …). */
+export function hasReturns(m) {
+  return (m?.refunds ?? 0) !== 0 || (m?.returnsCount ?? 0) > 0;
+}
 
 /** Метрики среза из уже загруженного дашборда. */
 export function metricsFor(slice) {

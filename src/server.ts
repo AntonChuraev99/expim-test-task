@@ -7,10 +7,23 @@ import { DEFAULT_DB_PATH, PROJECT_ROOT, openDatabase } from './db.ts';
 import type { Db } from './db.ts';
 import { HttpError, badRequest } from './errors.ts';
 import { parseFilters } from './validation.ts';
-import { getDashboard, getMeta, listExpenses, listReceipts, listSales } from './services/reports.ts';
-import { createReceipt, createSale, deleteReceipt, deleteSale } from './services/operations.ts';
+import { getDashboard, getMeta, listExpenses, listReceipts, listReturns, listSales } from './services/reports.ts';
+import {
+  createReceipt, createReturn, createSale, deleteReceipt, deleteReturn, deleteSale,
+} from './services/operations.ts';
 import { resetDatabase, seedIfEmpty } from './services/seed.ts';
-import { syncMarketplaces } from './integrations/sync.ts';
+import { SCENARIOS, createDefaultAdapters, syncMarketplaces } from './integrations/sync.ts';
+import type { Scenario } from './integrations/sync.ts';
+
+/** ?scenario=returns → демо-сценарий, который sync догрузит поверх основных моков. */
+function parseScenarios(query: URLSearchParams): Scenario[] {
+  const value = query.get('scenario');
+  if (value === null || value === '') return [];
+  if (!(SCENARIOS as readonly string[]).includes(value)) {
+    throw badRequest(`Параметр «scenario»: допустимы значения ${SCENARIOS.join(', ')}`);
+  }
+  return [value as Scenario];
+}
 
 const PUBLIC_DIR = join(PROJECT_ROOT, 'public');
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -37,6 +50,15 @@ function route(method: string, path: string, handler: Handler): Route {
   const keys: string[] = [];
   const pattern = new RegExp('^' + path.replace(/:(\w+)/g, (_, k: string) => { keys.push(k); return '([^/]+)'; }) + '$');
   return { method, pattern, keys, handler };
+}
+
+/** Битая %-последовательность в пути (например, %E0) — ошибка клиента, а не 500. */
+function decodePathSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw badRequest(`Некорректный параметр в адресе: «${segment}»`);
+  }
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
@@ -66,7 +88,13 @@ const routes: Route[] = [
   route('POST', '/api/sales', async ({ db, req }) => ({ status: 201, body: createSale(db, await readJsonBody(req)) })),
   route('DELETE', '/api/receipts/:id', ({ db, params }) => { deleteReceipt(db, params.id); return { status: 204 }; }),
   route('DELETE', '/api/sales/:id', ({ db, params }) => { deleteSale(db, params.id); return { status: 204 }; }),
-  route('POST', '/api/sync', async ({ db }) => ({ status: 200, body: await syncMarketplaces(db) })),
+  route('GET', '/api/returns', ({ db, url }) => ({ status: 200, body: listReturns(db, parseFilters(url.searchParams)) })),
+  route('POST', '/api/returns', async ({ db, req }) => ({ status: 201, body: createReturn(db, await readJsonBody(req)) })),
+  route('DELETE', '/api/returns/:id', ({ db, params }) => { deleteReturn(db, params.id); return { status: 204 }; }),
+  route('POST', '/api/sync', async ({ db, url }) => ({
+    status: 200,
+    body: await syncMarketplaces(db, createDefaultAdapters(undefined, parseScenarios(url.searchParams))),
+  })),
   route('POST', '/api/reset', async ({ db }) => { await resetDatabase(db); return { status: 200, body: { ok: true } }; }),
 ];
 
@@ -122,7 +150,7 @@ export function createApp(db: Db): Server {
       const r = matching.find((m) => m.method === method);
       if (!r) throw new HttpError(405, `Метод ${method} не поддерживается для ${url.pathname}`);
       const values = r.pattern.exec(url.pathname)!.slice(1);
-      const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(values[i])]));
+      const params = Object.fromEntries(r.keys.map((k, i) => [k, decodePathSegment(values[i])]));
       const reply = await r.handler({ req, url, params, db });
       sendJson(res, reply.status, reply.body);
     } catch (err) {

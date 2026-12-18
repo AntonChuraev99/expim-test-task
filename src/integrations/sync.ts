@@ -1,10 +1,11 @@
-// Синхронизация с площадками: адаптер → raw_marketplace_events → sales/expenses → FIFO.
+// Синхронизация с площадками: адаптер → raw_marketplace_events → sales/returns/expenses → FIFO.
 //
 // Идемпотентность:
 //   * сырое событие уникально по (marketplace, kind, external_id), изменение ловится по payload_hash;
 //   * нормализованные операции — upsert по (source, external_id), дублей нет;
 //   * разбираются только новые, изменённые и ранее нераспознанные события.
-// Неизвестный SKU не валит импорт: событие сохраняется со статусом unmatched и попадает в warnings.
+// Неизвестный SKU или возврат без исходной продажи не валит импорт: событие сохраняется
+// со статусом unmatched и попадает в warnings.
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { PROJECT_ROOT, transaction } from '../db.ts';
@@ -12,9 +13,21 @@ import type { Db } from '../db.ts';
 import { recalcFifo } from '../services/recalc.ts';
 import { createOzonAdapter } from './ozon.ts';
 import { createWbAdapter } from './wb.ts';
-import type { MarketplaceAdapter, NormalizedEvent, NormalizedExpense, NormalizedSale, Period } from './types.ts';
+import type {
+  MarketplaceAdapter, NormalizedEvent, NormalizedExpense, NormalizedReturn, NormalizedSale, Period,
+} from './types.ts';
 
 export const DEFAULT_MOCK_DIR = join(PROJECT_ROOT, 'data', 'mock');
+
+/**
+ * Демо-сценарии: дополнительные «ответы API» в data/mock/scenarios/<имя>/, которые по умолчанию
+ * не грузятся. POST /api/sync?scenario=<имя> догружает их поверх основных моков.
+ */
+export const SCENARIOS = ['returns'] as const;
+export type Scenario = (typeof SCENARIOS)[number];
+
+export const scenarioDir = (scenario: Scenario, mockDir: string = DEFAULT_MOCK_DIR): string =>
+  join(mockDir, 'scenarios', scenario);
 
 export type SyncBatchResult = {
   marketplace: string;
@@ -35,8 +48,10 @@ export type FetchedBatch = {
   error: string | null;
 };
 
-export function createDefaultAdapters(mockDir: string = DEFAULT_MOCK_DIR): MarketplaceAdapter[] {
-  return [createOzonAdapter(mockDir), createWbAdapter(mockDir)];
+/** Адаптеры площадок над mock-каталогом; scenarios — какие демо-сценарии догрузить поверх. */
+export function createDefaultAdapters(mockDir: string = DEFAULT_MOCK_DIR, scenarios: readonly Scenario[] = []): MarketplaceAdapter[] {
+  const extra = scenarios.map((s) => scenarioDir(s, mockDir));
+  return [createOzonAdapter(mockDir, extra), createWbAdapter(mockDir, extra)];
 }
 
 /** Скользящее окно синхронизации: площадки меняют данные задним числом. */
@@ -116,28 +131,46 @@ function applyBatch(db: Db, { adapter, period, normalized, error }: FetchedBatch
      RETURNING id`,
   );
 
-  // Что разобрать: событие и его операции. Продажи применяются раньше расходов,
-  // чтобы расход нашёл свою продажу по external_id в том же проходе.
-  const toApply: { rawId: number; sales: NormalizedSale[]; expenses: NormalizedExpense[] }[] = [];
+  const saleInDb = db.prepare('SELECT 1 FROM sales WHERE source = ? AND external_id = ?');
 
-  for (const { event, operations } of normalized) {
-    result.received++;
+  // Проход 1: хэш, прежняя версия события и неизвестные SKU.
+  const prepared = normalized.map(({ event, operations }) => {
     const payloadJson = stableStringify(event.payload);
-    const hash = sha256(payloadJson);
-    const existing = findRaw.get(adapter.marketplace, event.kind, event.externalId) as
-      { id: number; hash: string; status: string } | undefined;
+    const unknownSkus = [...new Set(
+      operations.map((op) => op.externalSku).filter((sku): sku is string => sku !== null && !listings.has(sku)),
+    )];
+    return {
+      event, operations, payloadJson, hash: sha256(payloadJson), unknownSkus,
+      existing: findRaw.get(adapter.marketplace, event.kind, event.externalId) as
+        { id: number; hash: string; status: string } | undefined,
+    };
+  });
+  // Продажи, которые после этого прохода точно будут в БД: из распознанных событий батча.
+  const knownSales = new Set(prepared.filter((p) => p.unknownSkus.length === 0)
+    .flatMap((p) => p.operations.filter((op) => op.type === 'sale').map((op) => op.externalId)));
+  const saleWillExist = (externalId: string | null): boolean =>
+    externalId !== null && (knownSales.has(externalId) || saleInDb.get(adapter.source, externalId) !== undefined);
 
+  // Что разобрать: событие и его операции. Порядок применения — продажи, возвраты, расходы,
+  // чтобы возврат нашёл свою продажу, а расход — продажу и возврат по external_id в том же проходе.
+  const toApply: { rawId: number; sales: NormalizedSale[]; returns: NormalizedReturn[]; expenses: NormalizedExpense[] }[] = [];
+
+  // Проход 2: статус, счётчики, сохранение сырого события.
+  for (const { event, operations, payloadJson, hash, unknownSkus, existing } of prepared) {
+    result.received++;
     if (!existing) result.inserted++;
     else if (existing.hash !== hash) result.updated++;
     else result.unchanged++;
 
-    const unknownSkus = [...new Set(
-      operations.map((op) => op.externalSku).filter((sku): sku is string => sku !== null && !listings.has(sku)),
-    )];
-    const status = unknownSkus.length > 0 ? 'unmatched' : 'normalized';
-    const statusMessage = unknownSkus.length > 0
-      ? `Неизвестный SKU ${adapter.marketplace}: ${unknownSkus.join(', ')} — добавьте его в marketplace_listings`
-      : null;
+    const orphanReturns = operations.filter((op): op is NormalizedReturn => op.type === 'return' && !saleWillExist(op.saleExternalId));
+    let statusMessage: string | null = null;
+    if (unknownSkus.length > 0) {
+      statusMessage = `Неизвестный SKU ${adapter.marketplace}: ${unknownSkus.join(', ')} — добавьте его в marketplace_listings`;
+    } else if (orphanReturns.length > 0) {
+      statusMessage = `Возврат ${orphanReturns.map((r) => r.externalId).join(', ')} (${adapter.marketplace}): `
+        + 'не найдена исходная продажа — возврат будет учтён, когда продажа придёт в выгрузке';
+    }
+    const status = statusMessage === null ? 'normalized' : 'unmatched';
     if (status === 'unmatched') result.unmatched++;
 
     const rawId = Number((upsertRaw.get(
@@ -148,51 +181,72 @@ function applyBatch(db: Db, { adapter, period, normalized, error }: FetchedBatch
     const needsApply = !existing || existing.hash !== hash || existing.status !== 'normalized';
     if (!needsApply) continue;
     // Нераспознанное событие не создаёт операций; если раньше создавало — они будут удалены как устаревшие.
+    const ops = status === 'normalized' ? operations : [];
     toApply.push({
       rawId,
-      sales: status === 'normalized' ? operations.filter((op): op is NormalizedSale => op.type === 'sale') : [],
-      expenses: status === 'normalized' ? operations.filter((op): op is NormalizedExpense => op.type === 'expense') : [],
+      sales: ops.filter((op): op is NormalizedSale => op.type === 'sale'),
+      returns: ops.filter((op): op is NormalizedReturn => op.type === 'return'),
+      expenses: ops.filter((op): op is NormalizedExpense => op.type === 'expense'),
     });
   }
 
   const upsertSale = db.prepare(
-    `INSERT INTO sales (product_id, marketplace, sale_date, qty, unit_price, source, external_id, raw_event_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO sales (product_id, marketplace, sale_date, qty, unit_price, revenue, source, external_id, raw_event_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (source, external_id) DO UPDATE SET
        product_id = excluded.product_id, marketplace = excluded.marketplace, sale_date = excluded.sale_date,
-       qty = excluded.qty, unit_price = excluded.unit_price, raw_event_id = excluded.raw_event_id`,
+       qty = excluded.qty, unit_price = excluded.unit_price, revenue = excluded.revenue,
+       raw_event_id = excluded.raw_event_id`,
+  );
+  const upsertReturn = db.prepare(
+    `INSERT INTO returns (sale_id, return_date, qty, refund, restock, source, external_id, raw_event_id)
+     VALUES ((SELECT id FROM sales WHERE source = ? AND external_id = ?), ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (source, external_id) DO UPDATE SET
+       sale_id = excluded.sale_id, return_date = excluded.return_date, qty = excluded.qty,
+       refund = excluded.refund, restock = excluded.restock, raw_event_id = excluded.raw_event_id`,
   );
   const upsertExpense = db.prepare(
-    `INSERT INTO expenses (expense_date, category, amount, marketplace, product_id, sale_id, source, external_id, raw_event_id)
-     VALUES (?, ?, ?, ?, ?, (SELECT id FROM sales WHERE source = ? AND external_id = ?), ?, ?, ?)
+    `INSERT INTO expenses (expense_date, category, amount, marketplace, product_id, sale_id, return_id, source, external_id, raw_event_id)
+     VALUES (?, ?, ?, ?, ?,
+             (SELECT id FROM sales WHERE source = ? AND external_id = ?),
+             (SELECT id FROM returns WHERE source = ? AND external_id = ?),
+             ?, ?, ?)
      ON CONFLICT (source, external_id) DO UPDATE SET
        expense_date = excluded.expense_date, category = excluded.category, amount = excluded.amount,
        marketplace = excluded.marketplace, product_id = excluded.product_id, sale_id = excluded.sale_id,
-       raw_event_id = excluded.raw_event_id`,
+       return_id = excluded.return_id, raw_event_id = excluded.raw_event_id`,
   );
   // Операции, которые событие порождало раньше, но не порождает теперь (например, исчезла услуга).
-  const deleteStaleExpenses = db.prepare(
-    'DELETE FROM expenses WHERE raw_event_id = ? AND external_id NOT IN (SELECT value FROM json_each(?))',
+  const deleteStale = (table: 'expenses' | 'returns' | 'sales') => db.prepare(
+    `DELETE FROM ${table} WHERE raw_event_id = ? AND external_id NOT IN (SELECT value FROM json_each(?))`,
   );
-  const deleteStaleSales = db.prepare(
-    'DELETE FROM sales WHERE raw_event_id = ? AND external_id NOT IN (SELECT value FROM json_each(?))',
-  );
+  const deleteStaleExpenses = deleteStale('expenses');
+  const deleteStaleReturns = deleteStale('returns');
+  const deleteStaleSales = deleteStale('sales');
 
   for (const item of toApply) {
     for (const s of item.sales) {
-      upsertSale.run(listings.get(s.externalSku)!, adapter.marketplace, s.date, s.qty, s.unitPrice,
+      upsertSale.run(listings.get(s.externalSku)!, adapter.marketplace, s.date, s.qty, s.unitPrice, s.revenue,
         adapter.source, s.externalId, item.rawId);
+    }
+  }
+  for (const item of toApply) {
+    for (const r of item.returns) {
+      upsertReturn.run(adapter.source, r.saleExternalId, r.date, r.qty, r.refund, r.restock ? 1 : 0,
+        adapter.source, r.externalId, item.rawId);
     }
   }
   for (const item of toApply) {
     for (const e of item.expenses) {
       upsertExpense.run(e.date, e.category, e.amount, adapter.marketplace,
         e.externalSku === null ? null : listings.get(e.externalSku)!,
-        adapter.source, e.saleExternalId, adapter.source, e.externalId, item.rawId);
+        adapter.source, e.saleExternalId, adapter.source, e.returnExternalId ?? null,
+        adapter.source, e.externalId, item.rawId);
     }
   }
   for (const item of toApply) {
     deleteStaleExpenses.run(item.rawId, JSON.stringify(item.expenses.map((e) => e.externalId)));
+    deleteStaleReturns.run(item.rawId, JSON.stringify(item.returns.map((r) => r.externalId)));
     deleteStaleSales.run(item.rawId, JSON.stringify(item.sales.map((s) => s.externalId)));
   }
 

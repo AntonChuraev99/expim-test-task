@@ -27,6 +27,11 @@ let activePopover = null;
  * opts: { role, label, width, align: 'start'|'end', onClose, focusFirst }
  */
 export function popover(anchor, content, opts = {}) {
+  // Повторный клик по кнопке, которая открыла меню, закрывает его (onDoc клики по якорю пропускает).
+  if (opts.toggle && activePopover?.anchor === anchor) {
+    activePopover.close(true);
+    return null;
+  }
   closePopover();
   const el = h('div', {
     class: `popover ${opts.cls ?? ''}`.trim(),
@@ -63,7 +68,7 @@ export function popover(anchor, content, opts = {}) {
   document.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', onResize);
   anchor.setAttribute('aria-expanded', 'true');
-  activePopover = { el, close };
+  activePopover = { el, close, anchor };
   if (opts.focusFirst !== false) focusables(el)[0]?.focus();
   return { el, close };
 }
@@ -108,7 +113,7 @@ export function menu(anchor, items, { align = 'end', label = 'Действия' 
     const next = e.key === 'ArrowDown' ? (i + 1) % enabled.length : (i - 1 + enabled.length) % enabled.length;
     enabled[next]?.focus();
   });
-  pop = popover(anchor, list, { role: 'presentation', align, cls: 'popover-menu' });
+  pop = popover(anchor, list, { role: 'presentation', align, cls: 'popover-menu', toggle: true });
   return pop;
 }
 
